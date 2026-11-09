@@ -10,7 +10,7 @@
   ① 解析直播间 HLS 地址（B站 web-room 播放信息接口，匿名可读）
   ② ffmpeg 拉流 → 16k 单声道 s16le PCM 走 stdout（不落盘）
   ③ 每 window 秒取一段（相邻段重叠 overlap 秒），喂给语音识别引擎
-  ④ 结果追加 audio.jsonl，只保留最近 keep 秒
+  ④ 完整文本追加 archive/<北京时间日期>/audio-*.jsonl（不自动裁剪）；audio.jsonl 仍是短期缓存
 
 引擎：
   faster   —— faster-whisper（CPU int8；CTranslate2 只认 CUDA，AMD 卡开 cuda 必失败）
@@ -23,6 +23,7 @@
 停止：同目录出现 stop.flag 就收工（和 live_chat_worker.py 一致）。
 """
 import argparse
+import atexit
 import json
 import os
 import shutil
@@ -35,6 +36,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
+from live_archive import TextArchive, acquire_worker_lock, utc_now
 
 SAMPLE_RATE = 16000
 BYTES_PER_SEC = SAMPLE_RATE * 2  # s16le 单声道
@@ -197,7 +199,8 @@ class WhisperCppEngine:
                 "-of", str(out_prefix),
                 "-np",              # 不要进度条
             ]
-            proc = subprocess.run(cmd, capture_output=True, timeout=180)
+            proc = subprocess.run(cmd, capture_output=True, timeout=180,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             txt = out_prefix.with_suffix(".txt")
             if proc.returncode != 0 or not txt.is_file():
                 raise RuntimeError("whisper.cpp 失败（%s）：%s" % (proc.returncode, (proc.stderr or b"")[-300:].decode("utf-8", "replace")))
@@ -215,7 +218,7 @@ def build_engine(args, home: Path):
     """返回 (engine, device_note)。设备失败会在 device_note 里留下异常原文。"""
     note = {"requested_device": args.device, "device_error": "", "fallback": False}
     binary = _whisper_cpp_binary(home, args.whispercpp) if args.engine in ("auto", "whispercpp") else ""
-    model_bin = args.whispercpp_model or os.environ.get("DSH_BILI_LIVE_WHISPERCPP_MODEL") or str(home / "bin" / "ggml-%s.bin" % args.model)
+    model_bin = args.whispercpp_model or os.environ.get("DSH_BILI_LIVE_WHISPERCPP_MODEL") or str(home / "bin" / ("ggml-%s.bin" % args.model))
 
     def faster(device):
         return FasterWhisperEngine(args.model, device, args.language)
@@ -300,6 +303,9 @@ class PcmReader(threading.Thread):
         self.buf = bytearray()
         self.lock = threading.Lock()
         self.stop = False
+        self.received_end = None
+        self.received_bytes = 0
+        self.dropped_bytes = 0
 
     def run(self) -> None:
         while not self.stop:
@@ -311,17 +317,32 @@ class PcmReader(threading.Thread):
                 break
             with self.lock:
                 self.buf.extend(block)
+                self.received_end = datetime.now().astimezone()
+                self.received_bytes += len(block)
                 extra = len(self.buf) - self.cap
                 if extra > 0:  # 转写跟不上就丢最旧的，宁可漏一句也不要堵死管道
+                    extra += extra % 2  # Keep s16 samples aligned.
                     del self.buf[:extra]
+                    self.dropped_bytes += extra
 
     def take(self, n: int):
         with self.lock:
             if len(self.buf) < n:
                 return None
-            pcm = bytes(self.buf[-n:])
+            # Oldest complete window, followed by a fixed hop: never re-transcribe
+            # the same newest window while draining a buffered burst.
+            pcm = bytes(self.buf[:n])
+            start_byte = self.received_bytes - len(self.buf)
+            capture_start = self.received_end - timedelta(seconds=len(self.buf) / BYTES_PER_SEC)
+            capture_end = capture_start + timedelta(seconds=n / BYTES_PER_SEC)
+            timing = {"capture_start": capture_start.isoformat(timespec="milliseconds"),
+                      "capture_end": capture_end.isoformat(timespec="milliseconds"),
+                      "sample_start": start_byte // 2, "sample_end": (start_byte + n) // 2,
+                      "dropped_samples_total": self.dropped_bytes // 2,
+                      "time_basis": "pcm_receive_estimate", "media_pts": None,
+                      "upstream_latency_seconds": None}
             del self.buf[: min(self.step, len(self.buf))]
-            return pcm
+            return pcm, timing
 
 
 def tail_text(path: Path, limit: int = 1200) -> str:
@@ -357,6 +378,8 @@ def main() -> int:
     home = Path(os.environ.get("DSH_BILI_LIVE_HOME") or Path(__file__).parent).expanduser().resolve()
     d = Path(args.dir).expanduser().resolve()
     d.mkdir(parents=True, exist_ok=True)
+    acquire_worker_lock(d, "audio")
+    archive = TextArchive(d, args.room, "audio")
     status_path = d / "audio.json"
     jsonl_path = d / "audio.jsonl"
     stop_flag = d / "stop.flag"
@@ -368,6 +391,8 @@ def main() -> int:
     step = window - overlap
 
     status = {
+        "capture_run_id": archive.run_id,
+        "archive_root": str(archive.root),
         "pid": os.getpid(),
         "room": args.room,
         "started_at": now_iso(),
@@ -386,6 +411,24 @@ def main() -> int:
         "state": "starting",
     }
 
+    def record_abnormal_exit():
+        # Runs on Python shutdown (including early returns), not hard process kills.
+        if status.get("state") == "stopped":
+            return
+        status["state"] = "error"
+        status["stopped_at"] = utc_now()
+        status["last_error"] = status.get("last_error") or "Worker exited before normal capture shutdown; inspect audio.log/stderr"
+        try:
+            write_json(status_path, status)
+        except Exception as exc:
+            print("FATAL status write failed: " + str(exc), file=sys.stderr)
+        try:
+            archive.write("coverage", {"event": "capture_failed", "stopped_at": status["stopped_at"],
+                                       "error": status["last_error"]})
+        except Exception as exc:
+            print("FATAL terminal archive write failed: " + str(exc), file=sys.stderr)
+
+    atexit.register(record_abnormal_exit)
     with log_path.open("a", encoding="utf-8") as logf:
         write_json(status_path, status)
         log("启动：房间 %s，窗口 %.0fs/重叠 %.0fs，模型 %s，设备 %s" % (args.room, window, overlap, args.model, args.device), logf)
@@ -410,8 +453,11 @@ def main() -> int:
             log(status["last_error"], logf)
             return 2
 
-        window_bytes = int(window * BYTES_PER_SEC)
-        step_bytes = int(step * BYTES_PER_SEC)
+        window_bytes = round(window * SAMPLE_RATE) * 2
+        step_bytes = round(step * SAMPLE_RATE) * 2
+        window = window_bytes / BYTES_PER_SEC
+        step = step_bytes / BYTES_PER_SEC
+        overlap = window - step
         fail_count = 0
 
         while not stop_flag.exists():
@@ -423,11 +469,13 @@ def main() -> int:
                 write_json(status_path, status)
                 log(status["last_error"], logf)
                 fail_count += 1
-                if fail_count >= 5:
-                    status["state"] = "error"
-                    write_json(status_path, status)
-                    return 3
-                time.sleep(min(30, 5 * fail_count))
+                # 房间没开播就挂着等，不退出：主播随时可能开播。
+                # （旧逻辑等 5 次就 return 3 退出，进程没了但 audio.json 里的 pid 还留着，
+                #   之后这个 pid 被系统复用，start 以为「已经在听」、stop 还差点去 kill 别人的进程。）
+                if fail_count == 1 or fail_count % 12 == 0:
+                    log("还没开播 / 拿不到流，继续挂着等（第 %d 次）" % fail_count, logf)
+                    write_json(status_path, status)  # 刷新心跳
+                time.sleep(min(60, 6 * fail_count))
                 continue
             fail_count = 0
             cmd = [
@@ -442,10 +490,15 @@ def main() -> int:
             ]
             log("开始拉流（%s）" % urllib.parse.urlsplit(stream_url).hostname, logf)
             err_path = d / "audio.ffmpeg.log"
+            errf = None
             try:
                 errf = err_path.open("ab")
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errf)
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errf,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except Exception as exc:  # noqa: BLE001
+                if errf is not None:
+                    errf.close()
+                archive.write("coverage", {"event": "connection_failed", "error_type": type(exc).__name__})
                 status["last_error"] = "ffmpeg 起不来：%s" % exc
                 write_json(status_path, status)
                 log(status["last_error"], logf)
@@ -454,19 +507,25 @@ def main() -> int:
 
             # 读流在单独线程里，转写期间 ffmpeg 也不会被堵住
             reader = PcmReader(proc.stdout, cap_bytes=window_bytes * 4, step_bytes=step_bytes, chunk=BYTES_PER_SEC // 2)
-            reader.start()
+            connection_id = utc_now()
             try:
+                reader.start()
+                archive.write("coverage", {"event": "stream_connected", "connection_id": connection_id})
                 while not stop_flag.exists():
-                    pcm = reader.take(window_bytes)
-                    if pcm is None:
+                    packet = reader.take(window_bytes)
+                    if packet is None:
                         if not reader.is_alive():
                             break
                         time.sleep(0.2)
                         continue
-                    start = datetime.now().astimezone() - timedelta(seconds=window)
+                    pcm, timing = packet
+                    timing["connection_id"] = connection_id
+                    timing["recognition_started_at"] = utc_now()
                     try:
                         text = engine.transcribe(pcm)
                     except Exception as exc:  # noqa: BLE001
+                        archive.write("coverage", {"event": "transcription_failed", **timing,
+                                                   "error_type": type(exc).__name__})
                         status["last_error"] = "转写失败：%s: %s" % (type(exc).__name__, exc)
                         write_json(status_path, status)
                         log(status["last_error"], logf)
@@ -488,18 +547,27 @@ def main() -> int:
                             write_json(status_path, status)
                         time.sleep(1)
                         continue
+                    completed_at = utc_now()
+                    full_rec = {**timing, "ts": timing["capture_start"],
+                                "end": timing["capture_end"], "recognition_completed_at": completed_at,
+                                "dur": window, "text": text, "text_truncated": False,
+                                "engine": status["engine"], "model": args.model,
+                                "overlap_seconds": overlap, "status": "ok" if text else "empty"}
+                    archived = archive.write("audio", full_rec)
                     if text:
                         rec = {
-                            "ts": start.isoformat(timespec="seconds"),
-                            "end": now_iso(),
-                            "dur": round(window, 1),
+                            **archived,
+                            "ts": timing["capture_start"],
+                            "end": timing["capture_end"],
+                            "dur": window,
                             "text": text[:400],
+                            "text_truncated": len(text) > 400,
                             "engine": status["engine"],
                         }
                         append_line(jsonl_path, rec)
                         status["segments"] += 1
                         status["chars"] += len(text)
-                        status["last_ok_at"] = rec["end"]
+                        status["last_ok_at"] = completed_at
                         status["last_error"] = ""
                         status["state"] = "running"
                         if status["segments"] % 5 == 1:
@@ -513,12 +581,18 @@ def main() -> int:
                 reader.stop = True
                 try:
                     proc.kill()
+                    proc.wait(timeout=5)
+                    reader.join(timeout=2)
                 except Exception:  # noqa: BLE001
                     pass
                 try:
                     errf.close()
                 except Exception:  # noqa: BLE001
                     pass
+                archive.write("coverage", {"event": "stream_disconnected",
+                                           "connection_id": connection_id,
+                                           "dropped_samples_total": reader.dropped_bytes // 2,
+                                           "buffered_samples_at_stop": len(reader.buf) // 2})
             err = tail_text(err_path)
             if stop_flag.exists():
                 break
@@ -528,6 +602,7 @@ def main() -> int:
             log(status["last_error"] + "，5 秒后重连", logf)
             time.sleep(5)
 
+        archive.write("coverage", {"event": "capture_stopped", "stopped_at": utc_now()})
         status["state"] = "stopped"
         status["stopped_at"] = now_iso()
         write_json(status_path, status)

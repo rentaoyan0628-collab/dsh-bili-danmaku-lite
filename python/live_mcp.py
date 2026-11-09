@@ -10,7 +10,7 @@
 三个工具：
 - bili_live_info(room_id)          房间信息 + 最近弹幕历史（只读）
 - bili_live_feed(room_id, seconds) 监听实时弹幕/礼物/进场（只读）
-- bili_live_send(room_id, text, confirm) 发弹幕，默认只出草稿；每房间 60 秒 1 条
+- bili_live_send(room_id, text, confirm) 发弹幕，默认只出草稿；每房间 30 秒 1 条
 """
 import asyncio
 import json
@@ -25,8 +25,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Union
 
-from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
+from mcp.server.fastmcp import FastMCP
 
 from bilibili_api import Credential, Danmaku, live, search
 
@@ -40,7 +40,7 @@ LOG_FILE = HOME / "logs" / "danmaku.jsonl"
 ALLOW_FILE = HOME / "live-allow.json"
 
 DEFAULT_ROOM = int(os.environ.get("DSH_BILI_LIVE_DEFAULT_ROOM", "0") or 0)  # 0 = 必须显式指定房间
-MIN_INTERVAL_SEC = 60
+MIN_INTERVAL_SEC = 30
 
 mcp = FastMCP("bili-live")
 
@@ -72,6 +72,22 @@ def _room(room_id: int) -> "live.LiveRoom":
 #   "某个昵称"     昵称 → 搜用户 → UID → 直播间号
 #   8126336        UID（注意：数字既可能是房间号也可能是 UID，这里按房间号优先）
 # 昵称撞车（搜出来多个）时不猜，直接报错并列出候选，让人挑。
+
+def _room_exists(rid: int) -> bool:
+    """房间号是否真实存在（B站有 10 位房间号，不能只按位数判断 UID）。"""
+    url = f"https://api.live.bilibili.com/room/v1/Room/get_info?room_id={int(rid)}"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0", "Referer": "https://live.bilibili.com/"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return False
+    inner = data.get("data") or {}
+    return bool(data.get("code") == 0 and inner.get("room_id"))
+
 
 def _roomid_of_uid(uid: int) -> int:
     """UID → 直播间号（getRoomInfoOld 不需要登录也能查）。"""
@@ -137,9 +153,14 @@ async def _resolve_room(room_id: Union[int, str]) -> int:
     if low.startswith("uid:") or low.startswith("uid="):
         return _roomid_of_uid(int(s[4:].strip()))
     if s.isdigit():
-        if len(s) >= 9:
-            return _roomid_of_uid(int(s))
-        return int(s)
+        rid = int(s)
+        if len(s) <= 8:
+            return rid
+        # 9 位以上数字既可能是 UID，也可能是 B 站的长房间号（如 1796291118）。
+        # 先按房间号验一遍，真的存在就用它，别一上来就当 UID 打死。
+        if _room_exists(rid):
+            return rid
+        return _roomid_of_uid(rid)
     return _roomid_of_uid(await _uid_of_name(s))
 
 
@@ -495,7 +516,7 @@ async def bili_live_send(room_id: Union[int, str] = DEFAULT_ROOM, text: str = ""
     """往直播间发一条弹幕。
 
     默认 confirm=false 只返回草稿和冷却时间，不发送；必须 confirm=true 才会真的发。
-    节流：同一房间 60 秒内只能发 1 条。弹幕发出去删不掉，发送前务必核对内容。
+    节流：同一房间 30 秒内只能发 1 条。弹幕发出去删不掉，发送前务必核对内容。
     **每一次调用（含草稿、被拦、失败）都会写进 logs/danmaku.jsonl，用户能查到发了什么。**
 
     Args:
@@ -883,6 +904,28 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
+# audio worker 在多长时间内刷新过 audio.json 才算「还活着」。
+# 光看 pid 会被 Windows 的 pid 复用骗到（explorer.exe 抢到旧 pid → alive=true）。
+AUDIO_HEARTBEAT_GRACE_SEC = 120.0
+
+
+def _audio_alive(meta: dict, d: Path) -> bool:
+    """audio worker 是否真的还活着：pid 存活 + 状态文件还在被刷新 + 不是已收工/报错退出。"""
+    if not meta:
+        return False
+    pid = int(meta.get("pid") or 0)
+    if not _pid_alive(pid):
+        return False
+    if meta.get("stopped_at") or str(meta.get("state") or "") in ("stopped", "error"):
+        return False
+    try:
+        age = time.time() - (d / "audio.json").stat().st_mtime
+    except Exception:  # noqa: BLE001
+        return False
+    window = float(meta.get("window") or 15.0)
+    return age <= max(AUDIO_HEARTBEAT_GRACE_SEC, 6.0 * window)
+
+
 def _read_json(path: Path) -> dict:
     try:
         return json.loads(path.read_text(encoding="utf-8-sig"))
@@ -1193,7 +1236,8 @@ async def bili_live_watch_stop(room_id: Union[int, str] = "") -> str:
         killed = False
         if _pid_alive(pid):
             try:
-                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=15)
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=15,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 killed = True
             except Exception:  # noqa: BLE001
                 pass
@@ -1229,10 +1273,12 @@ def _audio_snapshot(d: Path) -> dict:
             tail.append(json.loads(line))
         except Exception:  # noqa: BLE001
             pass
+    alive = _audio_alive(meta, d)
     return {
         "room_id": meta.get("room") or d.name,
         "pid": pid,
-        "alive": _pid_alive(pid),
+        "alive": alive,
+        "stale_pid": bool(pid and not alive and _pid_alive(pid)),
         "state": meta.get("state") or ("unknown" if not meta else "stopped"),
         "engine": meta.get("engine") or "",
         "device": meta.get("device") or "",
@@ -1248,6 +1294,8 @@ def _audio_snapshot(d: Path) -> dict:
         "segments": int(meta.get("segments") or 0),
         "chars": int(meta.get("chars") or 0),
         "kept_lines": int(meta.get("kept_lines") or 0),
+        "capture_run_id": meta.get("capture_run_id"),
+        "archive_root": meta.get("archive_root"),
         "recent": tail,
         "last_log": _tail_lines(d / "audio.log", 3),
     }
@@ -1265,13 +1313,14 @@ async def bili_live_audio_start(
     model: str = "small",
     device: str = "auto",
     window: float = 15.0,
-    overlap: float = 2.0,
+    overlap: Optional[float] = None,
     keep: float = 300.0,
     engine: str = "auto",
 ) -> str:
     """给一个已放行的直播间装上「耳朵」：后台把直播声音转成带时间戳的文字。
 
-    只转写，不发任何弹幕。文本写到 live-chat/<房间>/audio.jsonl，只保留最近 keep 秒。
+    只转写，不发任何弹幕。audio.jsonl 是最近 keep 秒缓存；
+    完整转写追加到 live-chat/<房间>/archive/<北京时间日期>/audio-*.jsonl，不自动删除。
     和 bili_live_watch_start（听弹幕）是两条独立的路，可以同时开。
 
     Args:
@@ -1289,6 +1338,9 @@ async def bili_live_audio_start(
         rid = await _resolve_room(room_id)
     except Exception as exc:  # noqa: BLE001
         return json.dumps({"ok": False, "error": "找不到这个直播间：" + type(exc).__name__ + ": " + str(exc)}, ensure_ascii=False)
+    # 面板配置里 overlap 可能是 null（老配置），pydantic 会直接拒；这里兜回默认 2 秒
+    if overlap is None:
+        overlap = 2.0
     denied = await _allow_check(rid)
     if denied:
         return json.dumps({"ok": False, "status": "not_allowed", "room_id": rid, "error": denied}, ensure_ascii=False)
@@ -1297,7 +1349,7 @@ async def bili_live_audio_start(
     d = _watch_dir(rid)
     d.mkdir(parents=True, exist_ok=True)
     old = _read_json(d / "audio.json")
-    if _pid_alive(int(old.get("pid") or 0)):
+    if _audio_alive(old, d):
         return json.dumps(
             {"ok": True, "status": "already_running", "room_id": rid, "audio": _audio_snapshot(d),
              "message": "房间 " + str(rid) + " 已经在听了（pid " + str(old.get("pid")) + "）"},
@@ -1363,7 +1415,20 @@ async def bili_live_audio_stop(room_id: Union[int, str] = "") -> str:
     for d in dirs:
         meta = _read_json(d / "audio.json")
         pid = int(meta.get("pid") or 0)
-        if not _pid_alive(pid):
+        if not _audio_alive(meta, d):
+            # pid 可能已经被系统复用（比如 explorer.exe 抢了旧 pid）：绝不能去 kill 它。
+            if pid and _pid_alive(pid):
+                meta["state"] = "stopped"
+                meta["stopped_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+                meta["last_error"] = "状态文件里的 pid 已被别的进程占用（不是转写 worker），只清理了状态，没有结束任何进程"
+                try:
+                    (d / "audio.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                except Exception:  # noqa: BLE001
+                    pass
+                out.append({"room_id": meta.get("room") or d.name, "pid": pid, "changed": True,
+                            "graceful": True, "stale_pid": True,
+                            "message": "worker 早就不在了，只是状态文件里的 pid 被别的进程复用；已清状态，没有动那个进程"})
+                continue
             out.append({"room_id": meta.get("room") or d.name, "changed": False, "message": "本来就没在听"})
             continue
         try:
@@ -1376,9 +1441,10 @@ async def bili_live_audio_stop(room_id: Union[int, str] = "") -> str:
             await asyncio.sleep(1.0)
             waited += 1.0
         killed = False
-        if _pid_alive(pid):
+        if _pid_alive(pid) and _audio_alive(meta, d):
             try:
-                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=15)
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=15,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 killed = True
             except Exception:  # noqa: BLE001
                 pass
@@ -1386,6 +1452,13 @@ async def bili_live_audio_stop(room_id: Union[int, str] = "") -> str:
             (d / "stop.flag").unlink()
         except Exception:  # noqa: BLE001
             pass
+        if not killed:
+            meta["state"] = "stopped"
+            meta["stopped_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            try:
+                (d / "audio.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                pass
         out.append({"room_id": meta.get("room") or d.name, "pid": pid, "changed": True,
                     "graceful": not killed, "message": "已收工" if not killed else "20 秒没退，已强杀"})
     return json.dumps({"ok": True, "stopped": out}, ensure_ascii=False, indent=2)
