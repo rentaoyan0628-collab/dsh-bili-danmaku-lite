@@ -23,7 +23,7 @@
     "client.js",
     "cordis.patch.yml",
     "lib",
-    "python",
+    "python/*.py",
     "docs",
     "README.md",
     "CHANGELOG.md",
