@@ -699,6 +699,137 @@ async def bili_live_log(num: int = 20, room_id: Union[int, str] = "") -> str:
     }, ensure_ascii=False, indent=2)
 
 
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+async def bili_live_report_stats(room_id: Union[int, str] = "", since: str = "", until: str = "") -> str:
+    """统计一场直播的原始数据（只读）：弹幕条数、独立观众数、常来人数、本场助手发言数。
+
+    下播战报由插件主进程调用这个工具拿数字，再交给模型写总结。只回数量和匿名样本，
+    **不返回观众昵称**（只给人数）；样本不写任何别的文件。
+
+    Args:
+        room_id: 直播间号（数字）
+        since: 本场开始时间，本地时间字符串 "YYYY-MM-DD HH:MM:SS"
+        until: 本场结束时间，同上
+    """
+    try:
+        rid = int(str(room_id or "").strip())
+    except Exception:  # noqa: BLE001
+        try:
+            rid = await _resolve_room(room_id)
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
+
+    def _parse_ts(s):
+        s = str(s or "").strip()
+        if not s:
+            return None
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except Exception:  # noqa: BLE001
+            return None
+        if dt.tzinfo is None:
+            dt = dt.astimezone()
+        return dt.timestamp()
+
+    t0 = _parse_ts(since)
+    t1 = _parse_ts(until)
+    if t1 is None:
+        t1 = time.time()
+    room_dir = HOME / "live-chat" / str(rid)
+    dan_path = room_dir / "danmaku.jsonl"
+
+    total = 0
+    viewers = set()
+    per_uid = {}
+    texts = {}
+    samples = []
+    try:
+        with dan_path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                ts = _parse_ts(rec.get("ts"))
+                if ts is None or (t0 is not None and ts < t0) or ts > t1:
+                    continue
+                total += 1
+                uid = str(rec.get("uid") or rec.get("uname") or "")
+                if uid:
+                    viewers.add(uid)
+                    per_uid[uid] = per_uid.get(uid, 0) + 1
+                text = str(rec.get("text") or "").strip()
+                if not text:
+                    continue
+                texts[text[:120]] = texts.get(text[:120], 0) + 1
+                samples.append(text[:80])
+    except FileNotFoundError:
+        return json.dumps({
+            "ok": True, "room_id": rid, "since": since, "until": until,
+            "danmaku_count": 0, "unique_viewers": 0, "regulars": 0,
+            "assistant": {"sent": 0, "blocked": 0}, "samples": [], "top_repeated": [],
+            "note": "这个房间还没有弹幕记录",
+        }, ensure_ascii=False, indent=2)
+    except Exception as exc:  # noqa: BLE001
+        return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
+
+    regulars = sum(1 for n in per_uid.values() if n >= 3)
+    top_repeated = [{"text": k, "count": v} for k, v in sorted(texts.items(), key=lambda kv: -kv[1])[:5] if v >= 2]
+
+    # 助手本场发言：logs/danmaku.jsonl 里同房间、同时间窗的记录
+    sent, blocked = 0, 0
+    try:
+        with LOG_FILE.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                if int(rec.get("room_id") or 0) != rid:
+                    continue
+                ts = _parse_ts(rec.get("ts"))
+                if ts is None or (t0 is not None and ts < t0) or ts > t1:
+                    continue
+                res = str(rec.get("result") or rec.get("res") or "")
+                if res == "sent":
+                    sent += 1
+                elif res.startswith("throttled") or res.startswith("rejected") or res in ("offline", "failed"):
+                    blocked += 1
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 样本只留最近 80 条、去掉完全重复的（热度已经在 top_repeated 里）
+    uniq = []
+    seen = set()
+    for t in reversed(samples):
+        if t in seen:
+            continue
+        seen.add(t)
+        uniq.append(t)
+        if len(uniq) >= 80:
+            break
+    uniq.reverse()
+
+    return json.dumps({
+        "ok": True,
+        "room_id": rid,
+        "since": since,
+        "until": until,
+        "danmaku_count": total,
+        "unique_viewers": len(viewers),
+        "regulars": regulars,
+        "assistant": {"sent": sent, "blocked": blocked},
+        "samples": uniq,
+        "top_repeated": top_repeated,
+    }, ensure_ascii=False, indent=2)
+
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False))
 async def bili_live_allow(room_id: Union[int, str] = "", action: str = "list", anchor: str = "", until_offline: bool = False, expires_in_hours: float = 0) -> str:
     """【只给用户 / DSH 主会话】管理「允许进入的直播间」名单。
@@ -1035,7 +1166,14 @@ def _watch_snapshot(d: Path) -> dict:
         "closed": closed[0] if closed else None,
     }
     if snap["alive"] and closed:
-        snap["note"] = "进程还在但 closed.jsonl 已有记录，可能正在退出"
+        # 2026-11-23：closed.jsonl 是历史累积的，只看「有没有这条」会长期误报。
+        try:
+            _closed_ts = datetime.strptime(str(json.loads(closed[0]).get("ts") or ""), "%Y-%m-%d %H:%M:%S")
+            _start_ts = datetime.fromisoformat(str(meta.get("started_at") or "")).replace(tzinfo=None)
+            if _closed_ts >= _start_ts:
+                snap["note"] = "进程还在但 closed.jsonl 已有本次开挂后的收工记录，可能正在退出"
+        except Exception:  # noqa: BLE001
+            pass
     return snap
 
 
@@ -1079,8 +1217,27 @@ async def bili_live_watch_start(room_id: Union[int, str] = DEFAULT_ROOM, webhook
             }, ensure_ascii=False, indent=2)
     d = _watch_dir(rid)
     old = _read_json(d / "watch.json")
-    if _pid_alive(int(old.get("pid") or 0)):
-        return json.dumps({"ok": True, "status": "already_running", "room_id": rid, "worker": _watch_snapshot(d), "message": f"房间 {rid} 已经挂着在听了（pid {old.get('pid')}），不用再开一个"}, ensure_ascii=False, indent=2)
+    old_pid = int(old.get("pid") or 0)
+    if _pid_alive(old_pid):
+        # 上一次是 watch_stop 停的（autoRestart=False）：这次 start 等于撤销停止。
+        # 不能简单报 already_running —— 旧进程马上会读到 stop.flag 退出，而停止标记
+        # 与 autoRestart=False 会让守护永远不再拉起，房间就静默停摆了（2026-12-02 实测 86 秒空窗）。
+        if old.get("autoRestart") is False:
+            try:
+                (d / "stop.flag").unlink()
+            except FileNotFoundError:
+                pass
+            deadline = time.time() + 15
+            while time.time() < deadline and _pid_alive(old_pid):
+                await asyncio.sleep(0.4)
+            if _pid_alive(old_pid):
+                old["autoRestart"] = True
+                old["resumed_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+                (d / "watch.json").write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
+                return json.dumps({"ok": True, "status": "resumed", "room_id": rid, "worker": _watch_snapshot(d), "message": f"房间 {rid} 之前被停过，旧 worker（pid {old_pid}）还在退出；已清掉停止标记、恢复自动重挂，守护会把它拉起来"}, ensure_ascii=False, indent=2)
+            old = {}
+        else:
+            return json.dumps({"ok": True, "status": "already_running", "room_id": rid, "worker": _watch_snapshot(d), "message": f"房间 {rid} 已经挂着在听了（pid {old_pid}），不用再开一个"}, ensure_ascii=False, indent=2)
     try:
         info = await _room_info(rid)
     except Exception as exc:  # noqa: BLE001
@@ -1134,6 +1291,7 @@ async def bili_live_watch_start(room_id: Union[int, str] = DEFAULT_ROOM, webhook
         proc = subprocess.Popen(  # noqa: S603
             cmd,
             cwd=str(HOME),
+            stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=subprocess.STDOUT,
             creationflags=0x08000000,
@@ -1143,6 +1301,7 @@ async def bili_live_watch_start(room_id: Union[int, str] = DEFAULT_ROOM, webhook
         json.dumps(
             {
                 "pid": proc.pid,
+                "autoRestart": True,
                 "room": rid,
                 "mid": mid,
                 "anchor": anchor.get("uname"),
@@ -1224,6 +1383,12 @@ async def bili_live_watch_stop(room_id: Union[int, str] = "") -> str:
         if not _pid_alive(pid):
             out.append({"room_id": meta.get("room") or d.name, "changed": False, "message": "本来就没在跑"})
             continue
+        try:
+            meta["autoRestart"] = False
+            meta["stopped_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            (d / "watch.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
         try:
             (d / "stop.flag").write_text(datetime.now().astimezone().isoformat(timespec="seconds"), encoding="utf-8")
         except Exception as exc:  # noqa: BLE001
@@ -1310,7 +1475,7 @@ def _audio_rooms() -> list:
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 async def bili_live_audio_start(
     room_id: Union[int, str] = DEFAULT_ROOM,
-    model: str = "small",
+    model: str = "large-v3-turbo",
     device: str = "auto",
     window: float = 15.0,
     overlap: Optional[float] = None,
@@ -1325,7 +1490,7 @@ async def bili_live_audio_start(
 
     Args:
         room_id: 房间号 / UP主昵称 / UID
-        model: 识别模型（tiny / base / small / medium），越大越准也越慢
+        model: 识别模型（tiny / base / small / medium / large-v3-turbo），越大越准也越慢
         device: auto=先试 GPU、失败自动退 CPU；cpu=只用 CPU；cuda=强要 GPU（AMD 卡会失败，原始报错会返回）
         window: 每段音频秒数（默认 15，越小延迟越低、越吃 CPU）
         overlap: 相邻段重叠秒数（默认 2，避免一句话被切断）
@@ -1355,7 +1520,7 @@ async def bili_live_audio_start(
              "message": "房间 " + str(rid) + " 已经在听了（pid " + str(old.get("pid")) + "）"},
             ensure_ascii=False, indent=2)
     try:
-        (d / "stop.flag").unlink()
+        (d / "audio.stop.flag").unlink()
     except FileNotFoundError:
         pass
     # 转写引擎（faster-whisper）可能装在另一个 venv 里：DSH_BILI_LIVE_ASR_PYTHON 指过去即可
@@ -1368,7 +1533,7 @@ async def bili_live_audio_start(
         "--window", str(float(window)),
         "--overlap", str(float(overlap)),
         "--keep", str(float(keep)),
-        "--model", str(model or "small"),
+        "--model", str(model or "large-v3-turbo"),
         "--device", str(device or "auto"),
         "--engine", str(engine or "auto"),
     ]
@@ -1432,7 +1597,7 @@ async def bili_live_audio_stop(room_id: Union[int, str] = "") -> str:
             out.append({"room_id": meta.get("room") or d.name, "changed": False, "message": "本来就没在听"})
             continue
         try:
-            (d / "stop.flag").write_text("stop", encoding="utf-8")
+            (d / "audio.stop.flag").write_text("stop", encoding="utf-8")
         except Exception as exc:  # noqa: BLE001
             out.append({"room_id": d.name, "changed": False, "error": "写 stop.flag 失败：" + str(exc)})
             continue
@@ -1449,7 +1614,7 @@ async def bili_live_audio_stop(room_id: Union[int, str] = "") -> str:
             except Exception:  # noqa: BLE001
                 pass
         try:
-            (d / "stop.flag").unlink()
+            (d / "audio.stop.flag").unlink()
         except Exception:  # noqa: BLE001
             pass
         if not killed:

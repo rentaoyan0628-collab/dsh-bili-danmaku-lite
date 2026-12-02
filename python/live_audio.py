@@ -44,6 +44,37 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0 Safari/537.36")
 
 
+# 这台机器上系统临时目录不可靠（AppData\Local\Temp 写入会被拒、tempfile 探测会卡住），
+# 所以自己挑一个确定可写的目录，免得 whisper 写 wav 时把整条转写带崩。
+_SCRATCH = {"dir": ""}
+
+
+def ensure_scratch(home=None) -> str:
+    if _SCRATCH["dir"]:
+        return _SCRATCH["dir"]
+    cands = [os.environ.get("DSH_BILI_LIVE_TMP", "")]
+    if home:
+        cands.append(str(Path(home) / "tmp"))
+    cands += [os.environ.get("TEMP", ""), os.environ.get("TMP", ""), str(Path.cwd())]
+    for cand in cands:
+        if not cand:
+            continue
+        try:
+            os.makedirs(cand, exist_ok=True)
+            fd, probe = tempfile.mkstemp(prefix=".probe-", dir=cand)
+            os.close(fd)
+            os.unlink(probe)
+            _SCRATCH["dir"] = cand
+            return cand
+        except Exception:
+            continue
+    return ""
+
+
+def _mkdtemp(prefix: str):
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=(_SCRATCH["dir"] or None))
+
+
 def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -137,6 +168,128 @@ def resolve_stream_url(room_id: int) -> str:
 
 # ────────────────────────── ②③ 引擎 ──────────────────────────
 
+# ────────────────────────── ⓞ 声音门禁：歌词 ≠ 主播 ──────────────────────────
+
+MIN_SPEECH_SEC = 2.0
+
+
+class MusicGate:
+    """把唱歌 / 纯音乐剪掉，只把 speech 段交给 whisper。
+
+    有 inaSpeechSegmenter 时用它的分段（唱标 music、歌里叠着说话标 speech）；
+    没装就降级成「原样转写」，绝不因为门禁坏掉而中断听写。
+    """
+
+    def __init__(self, enabled: bool = True):
+        self._seg = None
+        self._disabled = not enabled or os.environ.get("DSH_BILI_LIVE_MUSIC_GATE", "1") == "0"
+        self.disabled_reason = ""
+
+    def _segmenter(self):
+        if self._seg is None:
+            from inaSpeechSegmenter import Segmenter  # 延迟导入：没装就降级
+            self._seg = Segmenter()
+        return self._seg
+
+    def extract(self, pcm: bytes):
+        """返回 (可用 pcm, info)。info 里有 speech/music 秒数与是否整段丢弃。"""
+        info = {"gate": "off", "speech_sec": 0.0, "music_sec": 0.0, "dropped": False}
+        if self._disabled:
+            info["gate"] = "disabled"
+            return pcm, info
+        try:
+            import wave
+            seg = self._segmenter()
+            with _mkdtemp("bili-live-gate-") as tmp:
+                wav = Path(tmp) / "in.wav"
+                with wave.open(str(wav), "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(SAMPLE_RATE)
+                    wf.writeframes(pcm)
+                labels = seg(str(wav))
+        except Exception as exc:  # noqa: BLE001
+            self._disabled = True
+            self.disabled_reason = "%s: %s" % (type(exc).__name__, exc)
+            info["gate"] = "error"
+            info["error"] = self.disabled_reason
+            return pcm, info
+        speech_idx = []
+        for label, start, stop in labels:
+            dur = max(0.0, float(stop) - float(start))
+            if str(label) == "speech":
+                info["speech_sec"] += dur
+                speech_idx.append((float(start), float(stop)))
+            else:
+                info["music_sec"] += dur
+        if info["speech_sec"] < MIN_SPEECH_SEC:
+            info["gate"] = "music_only"
+            info["dropped"] = True
+            return b"", info
+        if not speech_idx:
+            info["gate"] = "error"
+            return pcm, info
+        chunks = []
+        for start, stop in speech_idx:
+            a = max(0, int(start * SAMPLE_RATE)) * 2
+            b = min(len(pcm), int(stop * SAMPLE_RATE) * 2)
+            if b > a:
+                chunks.append(pcm[a:b])
+        info["gate"] = "on"
+        return b"".join(chunks), info
+
+
+def text_quality(text: str, mean_prob: float = 1.0):
+    """粗判这段转写像不像人话；返回 (ok, reason)。"""
+    t = (text or "").strip()
+    if len(t) < 4:
+        return False, "too_short"
+    cjk = sum(1 for ch in t if "\u4e00" <= ch <= "\u9fff")
+    if cjk < 2:
+        return False, "no_cjk"
+    run = best = 1
+    for i in range(1, len(t)):
+        run = run + 1 if t[i] == t[i - 1] else 1
+        best = max(best, run)
+    if best >= 6:
+        return False, "repeat"
+    # 短语循环：whisper 遇到叠音/回声/背景音时，常整段重复同一个短句
+    # （例：「这边有了这边有了这边有了」）。单字连续重复抓不到这种，
+    # 用 n-gram 出现次数 + 覆盖率兜。
+    gram_n = 4 if len(t) >= 8 else 2
+    grams = {}
+    for i in range(0, max(1, len(t) - gram_n + 1)):
+        g = t[i:i + gram_n]
+        grams[g] = grams.get(g, 0) + 1
+    if grams:
+        top_g, top_c = max(grams.items(), key=lambda kv: kv[1])
+        if top_c >= 3 and top_c * gram_n >= len(t) * 0.6:
+            return False, "phrase_loop"
+    # 半句复制型重复：whisper 偶尔把同一句原样吐两遍
+    # （例：「我这辆我都给水用了这辆我都给水用了」）。单字连续重复和 4-gram
+    # 计数都抓不到（每段只出现 2 次），这里用「前后半段最长公共块」判。
+    plain = "".join(ch for ch in t if ("\u4e00" <= ch <= "\u9fff") or ch.isalnum())
+    pn = len(plain)
+    if pn >= 10:
+        half = pn // 2
+        rn = pn - half
+        prev = [0] * (rn + 1)
+        best = 0
+        for i in range(1, half + 1):
+            cur = [0] * (rn + 1)
+            for j in range(1, rn + 1):
+                if plain[i - 1] == plain[half + j - 1]:
+                    cur[j] = prev[j - 1] + 1
+                    if cur[j] > best:
+                        best = cur[j]
+            prev = cur
+        if best * 2 >= pn * 0.6:
+            return False, "repeat_phrase"
+    if mean_prob < 0.45:
+        return False, "low_conf"
+    return True, ""
+
+
 class FasterWhisperEngine:
     name = "faster-whisper"
 
@@ -169,7 +322,8 @@ class WhisperCppEngine:
     name = "whisper.cpp"
     device = "vulkan"
 
-    def __init__(self, binary: str, model_path: str, language: str):
+    def __init__(self, binary: str, model_path: str, language: str,
+                 vad_model: str = "", min_prob: float = 0.45):
         if not Path(binary).is_file():
             raise RuntimeError("whisper.cpp 可执行文件不存在：%s" % binary)
         if not Path(model_path).is_file():
@@ -177,11 +331,18 @@ class WhisperCppEngine:
         self.binary = binary
         self.model_path = model_path
         self.language = language or "auto"
+        # silero VAD 模型：有就开 --vad，把静音/纯噪声段先剔掉
+        self.vad_model = vad_model if vad_model and Path(vad_model).is_file() else ""
+        self.min_prob = float(min_prob)
 
     def transcribe(self, pcm: bytes) -> str:
+        return self.transcribe_ex(pcm)[0]
+
+    def transcribe_ex(self, pcm: bytes):
+        """返回 (text, mean_prob)。mean_prob 来自 -ojf 的 token 概率均值。"""
         import wave
 
-        with tempfile.TemporaryDirectory(prefix="bili-live-audio-") as tmp:
+        with _mkdtemp("bili-live-audio-") as tmp:
             wav = Path(tmp) / "chunk.wav"
             with wave.open(str(wav), "wb") as wf:
                 wf.setnchannels(1)
@@ -194,17 +355,41 @@ class WhisperCppEngine:
                 "-m", self.model_path,
                 "-f", str(wav),
                 "-l", self.language,
-                "-nt",              # 不要时间戳
-                "-otxt",            # 输出纯文本
+                "-ojf",             # JSON 全量输出（含 token 概率）
                 "-of", str(out_prefix),
                 "-np",              # 不要进度条
+                "-mc", "0",         # 不要上文：上一窗的歌词/幻觉不能污染这一窗
+                "-sns",             # 压掉 [音乐] (掌声) 这类非语音 token
             ]
-            proc = subprocess.run(cmd, capture_output=True, timeout=180,
+            if self.vad_model:
+                cmd += ["--vad", "-vm", self.vad_model, "-vt", "0.5"]
+            proc = subprocess.run(cmd, capture_output=True, timeout=300,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            txt = out_prefix.with_suffix(".txt")
-            if proc.returncode != 0 or not txt.is_file():
+            jf = out_prefix.with_suffix(".json")
+            if proc.returncode != 0 or not jf.is_file():
                 raise RuntimeError("whisper.cpp 失败（%s）：%s" % (proc.returncode, (proc.stderr or b"")[-300:].decode("utf-8", "replace")))
-            return txt.read_text(encoding="utf-8", errors="replace").strip()
+            data = json.loads(jf.read_text(encoding="utf-8", errors="replace"))
+
+        segs, probs = [], []
+        for seg in data.get("transcription") or []:
+            text = str(seg.get("text") or "").strip()
+            if not text:
+                continue
+            ps = []
+            for tok in seg.get("tokens") or []:
+                piece = str(tok.get("text") or "")
+                if piece.startswith("<|") and piece.endswith("|>"):
+                    continue
+                try:
+                    ps.append(float(tok.get("p")))
+                except (TypeError, ValueError):
+                    pass
+            mean_p = sum(ps) / len(ps) if ps else 1.0
+            if mean_p < self.min_prob:
+                continue
+            segs.append(text)
+            probs.extend(ps or [mean_p])
+        return "".join(segs), (sum(probs) / len(probs) if probs else 0.0)
 
 
 def _whisper_cpp_binary(home: Path, given: str) -> str:
@@ -219,6 +404,8 @@ def build_engine(args, home: Path):
     note = {"requested_device": args.device, "device_error": "", "fallback": False}
     binary = _whisper_cpp_binary(home, args.whispercpp) if args.engine in ("auto", "whispercpp") else ""
     model_bin = args.whispercpp_model or os.environ.get("DSH_BILI_LIVE_WHISPERCPP_MODEL") or str(home / "bin" / ("ggml-%s.bin" % args.model))
+    vad_bin = (args.whispercpp_vad or os.environ.get("DSH_BILI_LIVE_WHISPERCPP_VAD")
+               or str(home / "bin" / "ggml-silero-v6.2.0.bin"))
 
     def faster(device):
         return FasterWhisperEngine(args.model, device, args.language)
@@ -236,7 +423,7 @@ def build_engine(args, home: Path):
     # 2) whisper.cpp（Vulkan 版能吃 AMD 卡）
     if binary and args.device != "cpu" and args.engine in ("auto", "whispercpp"):
         try:
-            return WhisperCppEngine(binary, model_bin, args.language), note
+            return WhisperCppEngine(binary, model_bin, args.language, vad_bin, args.min_prob), note
         except Exception as exc:  # noqa: BLE001
             note["device_error"] = (note["device_error"] + " | " if note["device_error"] else "") + "%s: %s" % (type(exc).__name__, exc)
             note["fallback"] = True
@@ -373,16 +560,21 @@ def main() -> int:
     ap.add_argument("--ffmpeg", default="")
     ap.add_argument("--whispercpp", default="", help="whisper-cli.exe 路径")
     ap.add_argument("--whispercpp-model", default="", help="ggml 模型 .bin 路径")
+    ap.add_argument("--whispercpp-vad", default="", help="silero VAD 模型路径（不给就找 bin/ggml-silero-*.bin）")
+    ap.add_argument("--min-prob", type=float, default=0.45, help="token 平均置信度低于它就算没听清")
+    ap.add_argument("--music-gate", default="0", choices=["0", "1"], help="1=用 inaSpeechSegmenter 剪掉唱歌段（默认 0：ina 依赖没装）")
+    ap.add_argument("--ca-file", default="", help="TLS 根证书 PEM（gnutls 版 ffmpeg 没带 CA 时会验不过，默认找 bin/cacert.pem）")
     args = ap.parse_args()
 
     home = Path(os.environ.get("DSH_BILI_LIVE_HOME") or Path(__file__).parent).expanduser().resolve()
+    ensure_scratch(home)
     d = Path(args.dir).expanduser().resolve()
     d.mkdir(parents=True, exist_ok=True)
     acquire_worker_lock(d, "audio")
     archive = TextArchive(d, args.room, "audio")
     status_path = d / "audio.json"
     jsonl_path = d / "audio.jsonl"
-    stop_flag = d / "stop.flag"
+    stop_flag = d / "audio.stop.flag"
     log_path = d / "audio.log"
 
     window = max(5.0, float(args.window))
@@ -406,6 +598,10 @@ def main() -> int:
         "fallback": False,
         "segments": 0,
         "chars": 0,
+        "skipped_music": 0,
+        "dropped": 0,
+        "gate": "off",
+        "vad": "",
         "last_ok_at": "",
         "last_error": "",
         "state": "starting",
@@ -441,7 +637,12 @@ def main() -> int:
         status["device"] = getattr(engine, "device", "cpu")
         status["state"] = "running"
         write_json(status_path, status)
-        log("引擎就绪：%s / %s" % (status["engine"], status["device"]), logf)
+        gate = MusicGate(enabled=args.music_gate != "0")
+        status["gate"] = "on" if args.music_gate != "0" else "off"
+        status["vad"] = getattr(engine, "vad_model", "") or ""
+        write_json(status_path, status)
+        log("引擎就绪：%s / %s（VAD=%s，声音门禁=%s）" % (status["engine"], status["device"],
+                                                     "on" if status["vad"] else "off", status["gate"]), logf)
         if status["device_error"]:
             log("GPU 那条路失败了，已退回 CPU。原始报错：" + status["device_error"], logf)
 
@@ -452,6 +653,24 @@ def main() -> int:
             write_json(status_path, status)
             log(status["last_error"], logf)
             return 2
+
+        # gnutls 版 ffmpeg 在 Windows 上不带 CA 包，拉 https 流会报
+        # "Peer certificate failed verification"；有 PEM 就显式指定，证书照常校验。
+        ca_file = ""
+        for cand in (args.ca_file, os.environ.get("DSH_BILI_LIVE_CA_FILE") or "",
+                     str(home / "bin" / "cacert.pem")):
+            if cand and Path(cand).is_file():
+                ca_file = cand
+                break
+        # 2026-11-23：B 站部分 CDN 节点（如 xxx.bilivideo.com 的 gotcha 系）证书链
+        # 在 gnutls 下始终验不过（-ca_file 也救不回来），直播流本身没有凭证可泄露，
+        # 因此默认关闭证书校验；要恢复严格校验就设 DSH_BILI_LIVE_TLS_STRICT=1。
+        tls_args = (["-ca_file", ca_file] if ca_file else [])
+        if os.environ.get("DSH_BILI_LIVE_TLS_STRICT") != "1":
+            tls_args = tls_args + ["-tls_verify", "0"]
+        status["ca_file"] = ca_file
+        if not ca_file:
+            log("没找到 CA 包（bin/cacert.pem），https 流可能验不过证书", logf)
 
         window_bytes = round(window * SAMPLE_RATE) * 2
         step_bytes = round(step * SAMPLE_RATE) * 2
@@ -481,6 +700,7 @@ def main() -> int:
             cmd = [
                 ffmpeg,
                 "-nostdin", "-hide_banner", "-loglevel", "error",
+                *tls_args,
                 "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
                 "-user_agent", UA,
                 "-headers", "Referer: https://live.bilibili.com/\r\n",
@@ -488,7 +708,7 @@ def main() -> int:
                 "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE),
                 "-f", "s16le", "-",
             ]
-            log("开始拉流（%s）" % urllib.parse.urlsplit(stream_url).hostname, logf)
+            log("开始拉流（%s）tls=%s" % (urllib.parse.urlsplit(stream_url).hostname, tls_args), logf)
             err_path = d / "audio.ffmpeg.log"
             errf = None
             try:
@@ -522,7 +742,19 @@ def main() -> int:
                     timing["connection_id"] = connection_id
                     timing["recognition_started_at"] = utc_now()
                     try:
-                        text = engine.transcribe(pcm)
+                        usable, gate_info = gate.extract(pcm)
+                        if not usable:
+                            status["skipped_music"] += 1
+                            status["gate"] = "music_only"
+                            status["state"] = "running"
+                            write_json(status_path, status)
+                            log("这段是唱歌/纯音乐，跳过（音乐 %.1fs / 说话 %.1fs）" % (
+                                gate_info.get("music_sec", 0.0), gate_info.get("speech_sec", 0.0)), logf)
+                            continue
+                        if hasattr(engine, "transcribe_ex"):
+                            text, mean_prob = engine.transcribe_ex(usable)
+                        else:
+                            text, mean_prob = engine.transcribe(usable), 1.0
                     except Exception as exc:  # noqa: BLE001
                         archive.write("coverage", {"event": "transcription_failed", **timing,
                                                    "error_type": type(exc).__name__})
@@ -548,13 +780,19 @@ def main() -> int:
                         time.sleep(1)
                         continue
                     completed_at = utc_now()
+                    ok, why = text_quality(text, mean_prob)
+                    quality = {"ok": ok, "reason": why, "mean_prob": round(mean_prob, 3)}
                     full_rec = {**timing, "ts": timing["capture_start"],
                                 "end": timing["capture_end"], "recognition_completed_at": completed_at,
                                 "dur": window, "text": text, "text_truncated": False,
                                 "engine": status["engine"], "model": args.model,
-                                "overlap_seconds": overlap, "status": "ok" if text else "empty"}
+                                "overlap_seconds": overlap, "gate": gate_info, "quality": quality,
+                                "status": "ok" if (text and ok) else ("dropped" if text else "empty")}
                     archived = archive.write("audio", full_rec)
-                    if text:
+                    if not ok and text:
+                        status["dropped"] += 1
+                        write_json(status_path, status)
+                    if text and ok:
                         rec = {
                             **archived,
                             "ts": timing["capture_start"],
@@ -575,6 +813,8 @@ def main() -> int:
                         write_json(status_path, status)
                         log("听到：" + text[:80], logf)
                     else:
+                        if text:
+                            log("这段转写不像人话（%s），丢掉：%s" % (why, text[:60]), logf)
                         status["last_ok_at"] = now_iso()
                         write_json(status_path, status)
             finally:

@@ -51,6 +51,27 @@ def _wake_opener():
 def now():    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _event_second(raw):
+    """统一 ws 的 epoch 毫秒与 history 的时间字符串 → 本地 %Y-%m-%d %H:%M:%S；失败返回空串。"""
+    if raw is None:
+        return ""
+    if isinstance(raw, (int, float)) or (isinstance(raw, str) and raw.strip().isdigit()):
+        try:
+            return datetime.datetime.fromtimestamp(float(raw) / 1000.0).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return ""
+    s = str(raw).strip()
+    if not s:
+        return ""
+    try:
+        dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone().replace(tzinfo=None)
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return s
+
+
 def live_status(mid: int) -> dict:
     url = f"https://api.live.bilibili.com/room/v1/Room/getRoomInfoOld?mid={mid}"
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://live.bilibili.com/"})
@@ -147,6 +168,10 @@ async def main_async(args):
     cred = live_mcp._cred()
     dm = live.LiveDanmaku(room_display_id=int(args.room), credential=cred)
     self_uid = str(getattr(cred, "dedeuserid", "") or "")
+    # 实时流已经写进 danmaku.jsonl 的弹幕：回填时按 (uname, text) 在时间窗内跳过，避免同一句写两遍
+    recent_ws = {}
+    # 跨 ws/history 的同一事件（uid+text+事件秒）：重启后从落盘记录恢复，避免把最近一批历史整批重写
+    recent_dedupe = {}
 
     @dm.on("DANMU_MSG")
     async def on_danmaku(event):  # noqa: ANN001
@@ -170,6 +195,15 @@ async def main_async(args):
                 rec["at_me"] = True
             rec = archive.write("danmaku", rec)
             append_jsonl(dm_log, rec)
+            recent_ws[(uname, text)] = time.time()
+            recent_dedupe[(uid, text, _event_second(event_raw))] = time.time()
+            if len(recent_dedupe) > 4000:
+                for _k in list(recent_dedupe)[:1000]:
+                    recent_dedupe.pop(_k, None)
+            if len(recent_ws) > 800:
+                cutoff = time.time() - 600
+                for k in [x for x, t in recent_ws.items() if t < cutoff]:
+                    recent_ws.pop(k, None)
         except ArchiveWriteError as exc:
             log(f"FATAL archive write failed: {exc}")
             if not archive_fault.done():
@@ -203,9 +237,44 @@ async def main_async(args):
             log(f"{wait_s}s 后重连（worker 不退出）")
             await asyncio.sleep(wait_s)
 
+    def _norm_text(t):
+        return re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", t or "")
+
+    def _too_similar(text):
+        """和最近几条已发弹幕比相似度：同一个意思换个说法也要拦住。"""
+        nt = _norm_text(text)
+        if len(nt) < 4:
+            return None
+        try:
+            with open(sent_log, encoding="utf-8") as f:
+                tail = f.readlines()[-6:]
+        except Exception:
+            return None
+        for line in tail:
+            try:
+                prev = _norm_text(json.loads(line).get("text") or "")
+            except Exception:
+                continue
+            if len(prev) < 4:
+                continue
+            if nt == prev or nt in prev or prev in nt:
+                return prev
+            bp = {prev[i:i + 2] for i in range(len(prev) - 1)}
+            bt = {nt[i:i + 2] for i in range(len(nt) - 1)}
+            if not bp or not bt:
+                continue
+            inter = len(bt & bp)
+            # 同义改写（换个说法）覆盖率通常 >=0.3 但 Jaccard 很低，两道都要
+            if inter >= 3 and inter / min(len(bt), len(bp)) >= 0.28:
+                return prev
+            if inter / len(bt | bp) >= 0.5:
+                return prev
+        return None
+
     async def queue_task():
         while True:
             if os.path.exists(stop_flag):
+                log("发现 stop.flag，worker 收工（queue）")
                 return
             items = read_queue(queue)
             if items:
@@ -215,6 +284,12 @@ async def main_async(args):
                     rewrite_queue(queue, items[1:])
                     continue
                 try:
+                    dup = _too_similar(text)
+                    if dup:
+                        log(f"SKIP 和刚发过的太像，不发：{text}")
+                        append_jsonl(sent_log, {"ts": now(), "text": text, "skipped": "duplicate", "prev": dup})
+                        rewrite_queue(queue, items[1:])
+                        continue
                     raw = await live_mcp.bili_live_send(int(args.room), text, confirm=True)
                     res = json.loads(raw)
                 except Exception as exc:  # noqa: BLE001
@@ -256,6 +331,26 @@ async def main_async(args):
         # Backfill identities are separate from real-time cheers.
         # Server timeline is kept raw if its timezone is not explicit.
         seen = {}
+        # 重启后先恢复去重状态：把最近 300 条落盘记录的 (uid,text,事件秒) 填回去
+        try:
+            if os.path.exists(dm_log):
+                from collections import deque
+                with open(dm_log, encoding="utf-8") as _f:
+                    for _line in deque(_f, maxlen=300):
+                        try:
+                            _rec = json.loads(_line)
+                        except Exception:
+                            continue
+                        _tx = str(_rec.get("text") or "")
+                        if not _tx:
+                            continue
+                        _key = (str(_rec.get("uid") or ""), _tx, _event_second(_rec.get("event_time_raw")))
+                        if _rec.get("src") == "history":
+                            seen[_key] = True
+                        else:
+                            recent_dedupe[_key] = time.time()
+        except Exception as _exc:  # noqa: BLE001
+            log(f"恢复去重状态失败: {type(_exc).__name__}")
         while True:
             await asyncio.sleep(20)
             if os.path.exists(stop_flag):
@@ -272,8 +367,12 @@ async def main_async(args):
                 if not text or uname == SELF_NAME:
                     continue
                 event_raw = m.get("timeline")
-                key = (str(m.get("uid") or uname), text, str(event_raw or "unknown"))
-                if key in seen:
+                key = (str(m.get("uid") or uname), text, _event_second(event_raw) or str(event_raw or "unknown"))
+                if key in seen or key in recent_dedupe:
+                    continue
+                # 实时流 5 分钟内已收到同一人同一句 → 不重复回填（B 站 history 滞后约 3 分钟，180 秒不够）
+                last_ws = recent_ws.get((uname, text))
+                if last_ws and time.time() - last_ws < 300:
                     continue
                 seen[key] = True
                 if len(seen) > 2000:
@@ -394,6 +493,9 @@ async def main_async(args):
                 rec = json.loads(line)
             except Exception:
                 continue
+            # 歌词/混音/低置信度的段落已经在听写侧标成 dropped，别让它们进上下文
+            if rec.get("status") == "dropped" or (rec.get("quality") or {}).get("ok") is False:
+                continue
             text = str(rec.get("text") or "").strip()
             if not text:
                 continue
@@ -409,6 +511,26 @@ async def main_async(args):
             seen.add(key)
             out.append({"ts": rec.get("ts"), "text": text})
         return out
+
+    def _recent_sent(n: int = 5) -> list:
+        """最近发进直播间的几条，给叫醒提示用：别换个说法把刚说过的话再说一遍。"""
+        out = []
+        try:
+            with open(sent_log, encoding="utf-8") as fp:
+                tail = fp.readlines()[-20:]
+        except Exception:
+            return out
+        for line in tail:
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            if rec.get("skipped"):
+                continue
+            text = str(rec.get("text") or "").strip()
+            if text:
+                out.append({"ts": rec.get("ts"), "text": text[:80]})
+        return out[-n:]
 
     async def _wake(reason: str, recs: list, asr: list | None = None) -> None:
         """叫醒 = POST 到用户配的 webhook；没配就只留 hint.json / wake.jsonl。
@@ -441,6 +563,7 @@ async def main_async(args):
                     {"ts": a.get("ts"), "text": str(a.get("text") or "")[:200]}
                     for a in (asr or [])[-5:]
                 ],
+                "recent_sent": _recent_sent(5),
             }
 
             def _post() -> dict:
@@ -483,6 +606,7 @@ async def main_async(args):
     async def judge_task():
         """每 judge-sec 秒看一次增量：够得着就写 hint.json，并按冷却叫醒 QQ 会话。"""
         last_wake = 0.0
+        asr_seen = [0.0]  # 上次判过的转写时间游标：只把“新”转写送进判据
         wake_times = []
         cap = int(args.max_wakes_per_hour)
         while True:
@@ -492,7 +616,10 @@ async def main_async(args):
             pos = _read_cursor()
             recs, new_pos = _read_new(pos)
             _write_cursor(new_pos)
-            asr = _recent_transcript(3.0)
+            asr = [a for a in _recent_transcript(3.0)
+                   if (_parse_ts(str(a.get("ts") or "")) or datetime.datetime(1970, 1, 1)).timestamp() > asr_seen[0]]
+            asr_seen[0] = max([asr_seen[0]] + [(_parse_ts(str(a.get("ts") or "")) or datetime.datetime(1970, 1, 1)).timestamp()
+                                              for a in _recent_transcript(3.0)])
             if not recs and not asr:
                 continue
             # Backfill receipt time is not event time; never wake on replay.
@@ -509,14 +636,16 @@ async def main_async(args):
                 "substantive": len(solid),
                 "at_me": len(at_me),
                 "asr": len(asr_solid),
-                "asr_lines": [
-                    {"ts": a.get("ts"), "text": str(a.get("text") or "")[:400]}
-                    for a in asr[-6:]
-                ],
-                "lines": [
+                "recent_sent": _recent_sent(5),
+                "danmaku_lines": [
                     {"uname": r.get("uname"), "text": r.get("text"), "at_me": bool(r.get("at_me"))}
                     for r in recs[-8:]
                 ],
+                "transcript_lines": [
+                    {"ts": a.get("ts"), "text": str(a.get("text") or "")[:400]}
+                    for a in asr_solid[-6:]
+                ],
+                "source_note": "danmaku_lines 是观众弹幕；transcript_lines 是直播间语音转写；recent_sent 是你自己刚发进这个直播间的弹幕（最后一条最新）。三者来源不同，不要互相代入：转写里可能是主播说话，也可能是背景音；听不懂、像歌词、或者和前文对不上的句子已经丢掉了，不要硬接。发之前先看 recent_sent：同一个意思刚说过就别再换种说法重复一遍，没新东西就不发。",
             }
             hint["quiet_dm"] = not fresh
             try:
@@ -529,6 +658,8 @@ async def main_async(args):
             #   ② 弹幕冷场（最近 3 分钟没有新弹幕）→ 看转写：有实质内容就叫；
             #      转写也没内容（或没开转写）才算真冷场，不回。
             #   ③ 有弹幕：≥2 条实质才叫（1 条不够）；弹幕 + 转写实质合计也算。
+            #      DSH 会话这条线发不出直播间弹幕（只读工具白名单），放宽只会增加私聊噪音，
+            #      所以 2026-12-02 维持 ≥2；直播间接话由 autoChat 主力负责。
             quiet_dm = not fresh
             need = bool(at_me) or (len(solid) + len(asr_solid)) >= 2
             if not need and quiet_dm and asr_solid:
