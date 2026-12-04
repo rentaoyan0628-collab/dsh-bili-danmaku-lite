@@ -1,6 +1,6 @@
 {
   "name": "dsh-bili-danmaku-lite",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "DSH 轻量 B站直播弹幕插件：看弹幕、授权发弹幕、挂机听、可选 AI 自动陪聊与可选语音转写；v0.6 加开播开场草稿、下播战报、直播间记忆卡。不常驻重进程，闲时几乎不占 CPU。",
   "license": "MIT",
   "repository": {
