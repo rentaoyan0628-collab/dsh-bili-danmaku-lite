@@ -82,7 +82,7 @@ const DEFAULTS = {
     maxChars: 60,
   },
   // 听声音（v0.4.0）：只转写，不发弹幕。device=auto 时先试 GPU，失败自动退 CPU。
-  audio: { model: 'small', device: 'auto', window: 15, overlap: 2, keep: 300, asrPython: '' },
+  audio: { model: 'small', device: 'auto', window: 15, overlap: 2, keep: 300, asrPython: '', quality: 'low' },
   // 开播/下播检测（v0.5.0）：默认关。开了先立刻查一次，之后每隔 intervalSec 查一次（慢一点，别把公开接口查烦）。
   openLive: { enabled: false, intervalSec: 300 },
   // 战报生成后怎么告诉人：'settings' 只在设置页提示（默认）；'qq' 额外发一条 QQ 私聊（走本机 qq-bridge 通知地址）；'off' 不提示。
@@ -176,6 +176,7 @@ function normalizeCfg(raw) {
       keep: clamp(Math.round(Number(au.keep) || da.keep), 60, 1800),
       // 听觉 worker 用哪个解释器（要装 faster-whisper 的那个 venv）。空=跟插件自己的 Python 一样。
       asrPython: String(au.asrPython || '').trim().slice(0, 300),
+      quality: ['high', 'low'].includes(String(au.quality)) ? String(au.quality) : da.quality,
     },
     openLive: {
       enabled: Boolean(ol.enabled),
@@ -1116,6 +1117,7 @@ function registerTools() {
       window: { type: 'number', description: '每段音频秒数，默认 15' },
       overlap: { type: 'number', description: '相邻段重叠秒数，默认 2' },
       keep: { type: 'number', description: '转录文本保留秒数，默认 300' },
+      quality: { type: 'string', description: 'low=CPU+small（不抢显卡，打游戏用）/ high=GPU+large-v3-turbo；留空读面板配置' },
     },
     async execute(args) {
       const a = cfg.audio
@@ -1126,6 +1128,7 @@ function registerTools() {
         window: clamp(Number(args.window) || a.window, 5, 60),
         overlap: clamp(Number(args.overlap) ?? a.overlap, 0, 10),
         keep: clamp(Number(args.keep) || a.keep, 60, 1800),
+        quality: String(args.quality ?? a.quality ?? ''),
       }, { timeoutMs: 60000 }))
     },
   })
@@ -1490,12 +1493,13 @@ function registerRoutes(ctx) {
             const pass = asrPythonAllowed(body.asrPython)
             if (!pass.ok) return sendJson(res, 403, { ok: false, error: pass.error, config: cfg.audio })
           }
-          if (body.model || body.device || body.asrPython !== undefined) {
+          if (body.model || body.device || body.asrPython !== undefined || body.quality) {
             persistCfg({
               audio: {
                 ...(body.model ? { model: body.model } : {}),
                 ...(body.device ? { device: body.device } : {}),
                 ...(body.asrPython !== undefined ? { asrPython: body.asrPython } : {}),
+                ...(body.quality ? { quality: body.quality } : {}),
               },
             })
           }
@@ -1506,6 +1510,7 @@ function registerRoutes(ctx) {
             window: cfg.audio.window,
             overlap: cfg.audio.overlap,
             keep: cfg.audio.keep,
+            quality: cfg.audio.quality,
           }, { timeoutMs: 60000 }))
           log('设置页：开听觉 ' + room + ' → ' + String(r?.status || r?.ok))
           return sendJson(res, r?.ok ? 200 : 400, { ...r, items: audioList() })

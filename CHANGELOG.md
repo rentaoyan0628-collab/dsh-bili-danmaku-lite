@@ -1,5 +1,19 @@
 # 更新日志
 
+## 0.6.1 —— 语音转写质量双档 + 统一滑动开关
+
+### 新增
+
+- **转写质量双档**：低 = CPU + small（不碰显卡，打游戏不再被抢 GPU）；高 = GPU(Vulkan) + large-v3-turbo。
+  面板「听声音」卡片里是左右滑动开关；工具 `bili_live_audio_start` 新增 `quality` 参数（low / high）。
+- **设置页统一滑动开关**：允许发弹幕、记忆总开关、自动陪聊、开播/下播、让模型看画面、听声音、挂机，
+  全部换成同一个纯 CSS 左右滑动开关（`.bl-sw`，零依赖，跟随宿主主题变量，键盘可聚焦，禁用态半透明）。
+
+### 修复
+
+- CPU 档曾误走 faster-whisper 导致 worker 秒退（ModuleNotFoundError）；现在 engine=whispercpp + 纯 CPU 时正确走 whisper.cpp 并加 `-ng`。
+- 拉流证书沿用 0.6.0 的 `--ca-file` / `-tls_verify 0` 兜底逻辑，CPU 档下同样生效。
+
 ## 0.6.0 —— 产品化体验层
 
 不新增采集能力。只做一件事：让已经能做到的事被看见、被控制。

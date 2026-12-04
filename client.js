@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const { useState, useEffect, useCallback } = React
-    const CSS = ".bl-wrap{display:flex;flex-direction:column;gap:14px;font-size:13px;color:var(--dsw-alias-label-primary,inherit)}.bl-card{border:1px solid var(--dsw-alias-bg-layer-3,rgba(127,127,127,.22));border-radius:12px;padding:14px 16px;background:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.06))}.bl-h{font-weight:600;font-size:14px;margin:0 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}.bl-mut{color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.92));font-size:12px;line-height:1.6}.bl-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:8px 0}.bl-row>label{min-width:96px;color:var(--dsw-alias-label-secondary,inherit)}.bl-in,.bl-sel{background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1));border:1px solid var(--dsw-alias-bg-layer-4,rgba(127,127,127,.3));color:inherit;border-radius:8px;padding:6px 9px;font-size:13px;min-width:120px}.bl-in.bl-w{min-width:260px}.bl-btn{border:1px solid var(--dsw-alias-bg-layer-4,rgba(127,127,127,.32));background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1));color:inherit;border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer}.bl-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.18))}.bl-btn.bl-primary{background:#3b82f6;border-color:#3b82f6;color:#fff}.bl-btn.bl-danger{background:rgba(239,68,68,.18);border-color:rgba(239,68,68,.5);color:#fca5a5}.bl-btn:disabled{opacity:.5;cursor:not-allowed}.bl-tag{font-size:11px;padding:2px 7px;border-radius:999px;border:1px solid var(--dsw-alias-bg-layer-4,rgba(127,127,127,.32))}.bl-ok{border-color:rgba(34,197,94,.5);color:#86efac}.bl-bad{border-color:rgba(239,68,68,.5);color:#fca5a5}.bl-list{display:flex;flex-direction:column;gap:6px}.bl-item{display:flex;gap:10px;align-items:center;justify-content:space-between;border:1px solid var(--dsw-alias-bg-layer-3,rgba(127,127,127,.22));border-radius:8px;padding:6px 10px}.bl-pre{font-family:ui-monospace,monospace;font-size:11.5px;line-height:1.5;white-space:pre-wrap;word-break:break-all;max-height:150px;overflow:auto;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.92));margin:0}.bl-sep{height:1px;background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.22));margin:12px 0}.bl-msg{border:1px solid var(--dsw-alias-bg-layer-4,rgba(127,127,127,.32));background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1));border-radius:8px;padding:8px 12px;font-size:12.5px}.bl-msg-bad{border-color:rgba(239,68,68,.55);background:rgba(239,68,68,.12);color:#ef4444}.bl-tabs{display:flex;gap:6px;border-bottom:1px solid var(--dsw-alias-bg-layer-3,rgba(127,127,127,.22));padding-bottom:8px}.bl-tab{border:none;background:transparent;color:inherit;padding:6px 12px;border-radius:8px;font-size:13px;cursor:pointer;opacity:.72}.bl-tab:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}.bl-tab-on{background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.14));opacity:1;font-weight:600}.bl-draft{border:1px solid rgba(59,130,246,.45);background:rgba(59,130,246,.07)}.bl-draft-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px}.bl-textarea{width:100%;box-sizing:border-box;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1));border:1px solid var(--dsw-alias-bg-layer-4,rgba(127,127,127,.3));color:inherit;border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.6;resize:vertical;min-height:56px}.bl-mem{display:flex;flex-direction:column;gap:8px;border:1px solid var(--dsw-alias-bg-layer-3,rgba(127,127,127,.22));border-radius:10px;padding:10px 12px}.bl-mem-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.bl-mem-src{font-size:11px;padding:1px 7px;border-radius:999px;background:rgba(59,130,246,.16);border:1px solid rgba(59,130,246,.35)}.bl-mem-src.bl-s-manual{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.35)}.bl-mem-src.bl-s-report{background:rgba(168,85,247,.16);border-color:rgba(168,85,247,.35)}.bl-quote{border-left:3px solid rgba(127,127,127,.35);padding:4px 10px;margin:2px 0;color:var(--dsw-alias-label-secondary,inherit);font-size:12px;line-height:1.7;white-space:pre-wrap}.bl-warn{border:1px solid rgba(239,68,68,.5);background:rgba(239,68,68,.08);border-radius:8px;padding:8px 10px;font-size:12.5px;line-height:1.7}.bl-empty{padding:18px 8px;text-align:center;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.9));font-size:12.5px;line-height:1.8}"
+    const CSS = ".bl-wrap{display:flex;flex-direction:column;gap:14px;font-size:13px;color:var(--dsw-alias-label-primary,inherit)}.bl-card{border:1px solid var(--dsw-alias-bg-layer-3,rgba(127,127,127,.22));border-radius:12px;padding:14px 16px;background:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.06))}.bl-h{font-weight:600;font-size:14px;margin:0 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}.bl-mut{color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.92));font-size:12px;line-height:1.6}.bl-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:8px 0}.bl-row>label{min-width:96px;color:var(--dsw-alias-label-secondary,inherit)}.bl-in,.bl-sel{background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1));border:1px solid var(--dsw-alias-bg-layer-4,rgba(127,127,127,.3));color:inherit;border-radius:8px;padding:6px 9px;font-size:13px;min-width:120px}.bl-in.bl-w{min-width:260px}.bl-btn{border:1px solid var(--dsw-alias-bg-layer-4,rgba(127,127,127,.32));background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1));color:inherit;border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer}.bl-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.18))}.bl-btn.bl-primary{background:#3b82f6;border-color:#3b82f6;color:#fff}.bl-btn.bl-danger{background:rgba(239,68,68,.18);border-color:rgba(239,68,68,.5);color:#fca5a5}.bl-btn:disabled{opacity:.5;cursor:not-allowed}.bl-tag{font-size:11px;padding:2px 7px;border-radius:999px;border:1px solid var(--dsw-alias-bg-layer-4,rgba(127,127,127,.32))}.bl-ok{border-color:rgba(34,197,94,.5);color:#86efac}.bl-bad{border-color:rgba(239,68,68,.5);color:#fca5a5}.bl-list{display:flex;flex-direction:column;gap:6px}.bl-item{display:flex;gap:10px;align-items:center;justify-content:space-between;border:1px solid var(--dsw-alias-bg-layer-3,rgba(127,127,127,.22));border-radius:8px;padding:6px 10px}.bl-pre{font-family:ui-monospace,monospace;font-size:11.5px;line-height:1.5;white-space:pre-wrap;word-break:break-all;max-height:150px;overflow:auto;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.92));margin:0}.bl-sep{height:1px;background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.22));margin:12px 0}.bl-msg{border:1px solid var(--dsw-alias-bg-layer-4,rgba(127,127,127,.32));background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1));border-radius:8px;padding:8px 12px;font-size:12.5px}.bl-msg-bad{border-color:rgba(239,68,68,.55);background:rgba(239,68,68,.12);color:#ef4444}.bl-tabs{display:flex;gap:6px;border-bottom:1px solid var(--dsw-alias-bg-layer-3,rgba(127,127,127,.22));padding-bottom:8px}.bl-tab{border:none;background:transparent;color:inherit;padding:6px 12px;border-radius:8px;font-size:13px;cursor:pointer;opacity:.72}.bl-tab:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}.bl-tab-on{background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.14));opacity:1;font-weight:600}.bl-draft{border:1px solid rgba(59,130,246,.45);background:rgba(59,130,246,.07)}.bl-draft-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px}.bl-textarea{width:100%;box-sizing:border-box;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1));border:1px solid var(--dsw-alias-bg-layer-4,rgba(127,127,127,.3));color:inherit;border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.6;resize:vertical;min-height:56px}.bl-mem{display:flex;flex-direction:column;gap:8px;border:1px solid var(--dsw-alias-bg-layer-3,rgba(127,127,127,.22));border-radius:10px;padding:10px 12px}.bl-mem-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.bl-mem-src{font-size:11px;padding:1px 7px;border-radius:999px;background:rgba(59,130,246,.16);border:1px solid rgba(59,130,246,.35)}.bl-mem-src.bl-s-manual{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.35)}.bl-mem-src.bl-s-report{background:rgba(168,85,247,.16);border-color:rgba(168,85,247,.35)}.bl-quote{border-left:3px solid rgba(127,127,127,.35);padding:4px 10px;margin:2px 0;color:var(--dsw-alias-label-secondary,inherit);font-size:12px;line-height:1.7;white-space:pre-wrap}.bl-warn{border:1px solid rgba(239,68,68,.5);background:rgba(239,68,68,.08);border-radius:8px;padding:8px 10px;font-size:12.5px;line-height:1.7}.bl-empty{padding:18px 8px;text-align:center;color:var(--dsw-alias-label-tertiary,rgba(127,127,127,.9));font-size:12.5px;line-height:1.8}.bl-sw{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;position:relative}.bl-sw input{position:absolute;opacity:0;width:0;height:0}.bl-sw-track{position:relative;flex:none;width:38px;height:21px;border-radius:999px;background:var(--dsw-alias-bg-layer-4,rgba(127,127,127,.35));transition:background .22s ease}.bl-sw-knob{position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.28);transition:transform .22s cubic-bezier(.4,0,.2,1)}.bl-sw input:checked+.bl-sw-track{background:var(--dsw-alias-brand-primary,#4f8cff)}.bl-sw input:checked+.bl-sw-track .bl-sw-knob{transform:translateX(17px)}.bl-sw input:focus-visible+.bl-sw-track{box-shadow:0 0 0 3px rgba(79,140,255,.35)}.bl-sw input:disabled+.bl-sw-track{opacity:.45;cursor:not-allowed}.bl-sw-txt{font-size:12px;color:var(--dsw-alias-label-secondary,inherit);line-height:1.4}"
 
     const api = async (path, body) => {
       const opt = body === undefined
@@ -27,6 +27,13 @@ window.__ModuleLoader__.load({
     )
 
     const Tag = ({ ok, children }) => h('span', { className: 'bl-tag ' + (ok ? 'bl-ok' : 'bl-bad') }, children)
+    // 左右滑动开关（纯 CSS，见 .dsh/ui-kit/switch）
+    function Toggle({ on, onChange, disabled }) {
+      return h('label', { className: 'bl-sw' },
+        h('input', { type: 'checkbox', checked: !!on, disabled: !!disabled, onChange: (e) => onChange(e.target.checked) }),
+        h('span', { className: 'bl-sw-track' }, h('span', { className: 'bl-sw-knob' })),
+      )
+    }
 
     function Panel() {
       const [st, setSt] = useState(null)
@@ -35,7 +42,7 @@ window.__ModuleLoader__.load({
       const [msg, setMsg] = useState('')
       const [draft, setDraft] = useState({ room_id: '', text: '' })
       const [watchForm, setWatchForm] = useState({ room_id: '', webhook: '' })
-      const [audioForm, setAudioForm] = useState({ room_id: '', model: '', device: '', asrPython: '' })
+      const [audioForm, setAudioForm] = useState({ room_id: '', model: '', device: '', asrPython: '', quality: '' })
       const [reqRoom, setReqRoom] = useState('')
       const [cfg, setCfg] = useState(null)
       const [allowText, setAllowText] = useState('')
@@ -264,11 +271,9 @@ window.__ModuleLoader__.load({
         h('div', { className: 'bl-card', key: 'mem-global' },
           h('div', { className: 'bl-h' }, '记忆总开关'),
           h(Field, { label: '记录记忆' },
-            h('input', {
-              type: 'checkbox',
-              checked: memoryGlobal,
-              onChange: async (e) => {
-                const on = e.target.checked
+            h(Toggle, {
+              on: memoryGlobal,
+              onChange: async (on) => {
                 const r = await act('memory-config', { enabled: on }, '记忆总开关')
                 if (r && r.ok) setCfg((c) => ({ ...(c || {}), memory: { ...((c || {}).memory || {}), enabled: on } }))
               },
@@ -355,11 +360,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'bl-card' },
           h('div', { className: 'bl-h' }, '发弹幕的总开关'),
           h(Field, { label: '允许发弹幕' },
-            h('input', {
-              type: 'checkbox',
-              checked: Boolean(cfg.sendEnabled),
-              onChange: (e) => saveCfg({ sendEnabled: e.target.checked }),
-            }),
+            h(Toggle, { on: Boolean(cfg.sendEnabled), onChange: (on) => saveCfg({ sendEnabled: on }) }),
             h('span', { className: 'bl-mut' }, cfg.sendEnabled ? '开着：模型和这个页面都能发' : '关着：谁都发不出去（先看后发）'),
           ),
           h(Field, { label: '它在房里的名字' },
@@ -452,11 +453,12 @@ window.__ModuleLoader__.load({
                   + '　' + (w.alive ? 'worker 在跑' : 'worker 已经没了')
                   + '　弹幕 ' + w.danmaku_count + ' 条　发出 ' + w.sent_count + ' 条　叫醒 ' + w.wake_count + ' 次',
                 ),
-                h('button', {
-                  className: 'bl-btn bl-danger',
-                  disabled: busy !== '',
-                  onClick: () => act('watch', { action: 'stop', room_id: String(w.room_id) }, '停'),
-                }, '停'),
+                h(Toggle, {
+                  on: Boolean(w.alive),
+                  onChange: (v) => v
+                    ? act('watch', { action: 'start', room_id: String(w.room_id), webhook: '' }, '开始挂机')
+                    : act('watch', { action: 'stop', room_id: String(w.room_id) }, '停'),
+                }),
               )),
           ),
           h('div', { className: 'bl-sep' }),
@@ -480,11 +482,11 @@ window.__ModuleLoader__.load({
 
         // ── 听声音（v0.4.0：只转文字，不发弹幕）
         (() => {
-          const AU = (cfg && cfg.audio) || { model: 'small', device: 'auto', window: 15, overlap: 2, keep: 300, asrPython: '' }
+          const AU = (cfg && cfg.audio) || { model: 'small', device: 'auto', window: 15, overlap: 2, keep: 300, asrPython: '', quality: 'low' }
           const list = st.audio || []
           const live = list.filter((a) => a.alive)
           const one = live[0] || list[0] || null
-          const form = { room_id: audioForm.room_id, model: audioForm.model || AU.model, device: audioForm.device || AU.device, asrPython: audioForm.asrPython }
+          const form = { room_id: audioForm.room_id, model: audioForm.model || AU.model, device: audioForm.device || AU.device, asrPython: audioForm.asrPython, quality: audioForm.quality || AU.quality || 'low' }
           return h('div', { className: 'bl-card' },
             h('div', { className: 'bl-h' }, '听声音（语音转写）',
               live.length ? h(Tag, { ok: true }, '在听 ' + live.length + ' 个房间') : h(Tag, { ok: false }, '没在听'),
@@ -503,11 +505,12 @@ window.__ModuleLoader__.load({
                     + '　' + (a.engine || '?') + ' / ' + (a.device || '?')
                     + '　已转 ' + a.segments + ' 段 / ' + a.chars + ' 字'
                     + (a.last_ok_at ? '　最近 ' + a.last_ok_at : '')),
-                  h('button', {
-                    className: 'bl-btn bl-danger',
-                    disabled: busy !== '',
-                    onClick: () => act('audio', { action: 'stop', room_id: a.room_id }, '关听觉'),
-                  }, '停'),
+                  h(Toggle, {
+                    on: Boolean(a.alive),
+                    onChange: (v) => v
+                      ? act('audio', { action: 'start', room_id: a.room_id, quality: form.quality, model: form.model || AU.model, device: form.device || AU.device, ...(form.asrPython !== '' ? { asrPython: form.asrPython.trim() } : {}) }, '开听觉')
+                      : act('audio', { action: 'stop', room_id: a.room_id }, '关听觉'),
+                  }),
                 )),
             ),
             list.filter((a) => a.device_error).map((a) => h('div', { key: 'ge' + a.room_id, className: 'bl-mut' },
@@ -515,8 +518,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'bl-sep' }),
             h(Field, { label: '房间' },
               h('input', { className: 'bl-in', placeholder: '房间号 / 昵称 / UID', value: form.room_id, onChange: (e) => setAudioForm({ ...form, room_id: e.target.value }) }),
+              h(Toggle, {
+                on: form.quality === 'high',
+                onChange: (v) => setAudioForm({ ...form, quality: v ? 'high' : 'low' }),
+              }),
+              h('span', { className: 'bl-mut', style: { minWidth: 128 } }, form.quality === 'low' ? '质量：低 · CPU small（不占显卡）' : '质量：高 · GPU large'),
               h('select', {
                 className: 'bl-sel',
+                disabled: form.quality === 'low',
                 value: form.model,
                 onChange: (e) => setAudioForm({ ...form, model: e.target.value }),
               },
@@ -524,6 +533,7 @@ window.__ModuleLoader__.load({
               ),
               h('select', {
                 className: 'bl-sel',
+                disabled: form.quality === 'low',
                 value: form.device,
                 onChange: (e) => setAudioForm({ ...form, device: e.target.value }),
               },
@@ -537,6 +547,7 @@ window.__ModuleLoader__.load({
                 onClick: () => act('audio', {
                   action: 'start',
                   room_id: form.room_id.trim(),
+                  quality: form.quality,
                   model: form.model,
                   device: form.device,
                   ...(form.asrPython !== '' ? { asrPython: form.asrPython.trim() } : {}),
@@ -607,7 +618,7 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'bl-mut' }, '每 ' + (A.tickSec || 20) + ' 秒看一眼增量弹幕 → 调一次模型判断要不要接话 → 写进 queue，由 worker 按节流发。大多数时候它会选择沉默。'),
           h(Field, { label: '启用' },
-            h('input', { type: 'checkbox', checked: Boolean(A.enabled), onChange: (e) => saveAuto({ enabled: e.target.checked }) }),
+            h(Toggle, { on: Boolean(A.enabled), onChange: (on) => saveAuto({ enabled: on }) }),
             h('span', { className: 'bl-mut' }, '还要「允许发弹幕」也开着才会真的发'),
           ),
           h(Field, { label: '模型' },
@@ -670,10 +681,9 @@ window.__ModuleLoader__.load({
             ),
             h('div', { className: 'bl-mut' }, '按间隔只读地查放行房间的公开开播状态（不登录、不碰页面）。一开播就准备一句开场草稿；一下播就把这一场写成战报。'),
             h(Field, { label: '启用' },
-              h('input', {
-                type: 'checkbox',
-                checked: Boolean(O.enabled),
-                onChange: (e) => act('openlive', { enabled: e.target.checked, intervalSec: O.intervalSec }, '开播检测'),
+              h(Toggle, {
+                on: Boolean(O.enabled),
+                onChange: (on) => act('openlive', { enabled: on, intervalSec: O.intervalSec }, '开播检测'),
               }),
               h('span', { className: 'bl-mut' }, '房间要先在下面「放行名单」里放行'),
             ),
@@ -786,10 +796,9 @@ window.__ModuleLoader__.load({
             Vst.reason ? h('span', { className: 'bl-mut' }, Vst.reason) : null,
           ),
           h(Field, { label: '让模型看画面' },
-            h('input', {
-              type: 'checkbox',
-              checked: Boolean(V.enabled),
-              onChange: (e) => saveCfg({ visual: { ...V, enabled: e.target.checked } }),
+            h(Toggle, {
+              on: Boolean(V.enabled),
+              onChange: (on) => saveCfg({ visual: { ...V, enabled: on } }),
             }),
             h('span', { className: 'bl-mut' },
               '每个正在听的房间单独跑一个 ffmpeg：每 ' + (Number(V.intervalSec) || 2) + ' 秒一帧 640×360，只有画面真的变了才拼成一张图交给模型；和语音转写互不依赖，关掉它不影响听。'),

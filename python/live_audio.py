@@ -323,7 +323,7 @@ class WhisperCppEngine:
     device = "vulkan"
 
     def __init__(self, binary: str, model_path: str, language: str,
-                 vad_model: str = "", min_prob: float = 0.45):
+                 vad_model: str = "", min_prob: float = 0.45, no_gpu: bool = False):
         if not Path(binary).is_file():
             raise RuntimeError("whisper.cpp 可执行文件不存在：%s" % binary)
         if not Path(model_path).is_file():
@@ -334,6 +334,8 @@ class WhisperCppEngine:
         # silero VAD 模型：有就开 --vad，把静音/纯噪声段先剔掉
         self.vad_model = vad_model if vad_model and Path(vad_model).is_file() else ""
         self.min_prob = float(min_prob)
+        self.no_gpu = bool(no_gpu)
+        self.device = "cpu" if self.no_gpu else "vulkan"
 
     def transcribe(self, pcm: bytes) -> str:
         return self.transcribe_ex(pcm)[0]
@@ -361,6 +363,8 @@ class WhisperCppEngine:
                 "-mc", "0",         # 不要上文：上一窗的歌词/幻觉不能污染这一窗
                 "-sns",             # 压掉 [音乐] (掌声) 这类非语音 token
             ]
+            if self.no_gpu:
+                cmd += ["-ng"]  # 纯 CPU 推理，不创建 Vulkan 上下文
             if self.vad_model:
                 cmd += ["--vad", "-vm", self.vad_model, "-vt", "0.5"]
             proc = subprocess.run(cmd, capture_output=True, timeout=300,
@@ -421,9 +425,10 @@ def build_engine(args, home: Path):
                 note["fallback"] = True
                 log("GPU 初始化失败，退回 CPU —— " + note["device_error"])
     # 2) whisper.cpp（Vulkan 版能吃 AMD 卡）
-    if binary and args.device != "cpu" and args.engine in ("auto", "whispercpp"):
+    want_cpp_cpu = bool(getattr(args, "no_gpu", 0)) or args.engine == "whispercpp"
+    if binary and (args.device != "cpu" or want_cpp_cpu) and args.engine in ("auto", "whispercpp"):
         try:
-            return WhisperCppEngine(binary, model_bin, args.language, vad_bin, args.min_prob), note
+            return WhisperCppEngine(binary, model_bin, args.language, vad_bin, args.min_prob, bool(getattr(args, "no_gpu", 0))), note
         except Exception as exc:  # noqa: BLE001
             note["device_error"] = (note["device_error"] + " | " if note["device_error"] else "") + "%s: %s" % (type(exc).__name__, exc)
             note["fallback"] = True
@@ -556,6 +561,7 @@ def main() -> int:
     ap.add_argument("--model", default="small")
     ap.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "gpu"])
     ap.add_argument("--engine", default="auto", choices=["auto", "faster", "whispercpp"])
+    ap.add_argument("--no-gpu", type=int, default=0, help="1=只用 CPU（whisper.cpp 加 -ng，不碰显卡）")
     ap.add_argument("--language", default="zh")
     ap.add_argument("--ffmpeg", default="")
     ap.add_argument("--whispercpp", default="", help="whisper-cli.exe 路径")
@@ -592,6 +598,7 @@ def main() -> int:
         "overlap": overlap,
         "model": args.model,
         "requested_device": args.device,
+        "no_gpu": bool(getattr(args, "no_gpu", 0)),
         "engine": "",
         "device": "",
         "device_error": "",

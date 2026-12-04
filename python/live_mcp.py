@@ -1481,6 +1481,7 @@ async def bili_live_audio_start(
     overlap: Optional[float] = None,
     keep: float = 300.0,
     engine: str = "auto",
+    quality: str = "",
 ) -> str:
     """给一个已放行的直播间装上「耳朵」：后台把直播声音转成带时间戳的文字。
 
@@ -1496,6 +1497,7 @@ async def bili_live_audio_start(
         overlap: 相邻段重叠秒数（默认 2，避免一句话被切断）
         keep: 转录文本保留秒数（默认 300）
         engine: auto / faster / whispercpp（whisper.cpp 的 Vulkan 版能吃到 AMD 显卡）
+        quality: low=CPU+small（不碰显卡，打游戏不抢 GPU）；high=GPU+Vulkan+large-v3-turbo；留空=按 model/device 老逻辑
     """
     from datetime import datetime
 
@@ -1506,6 +1508,13 @@ async def bili_live_audio_start(
     # 面板配置里 overlap 可能是 null（老配置），pydantic 会直接拒；这里兜回默认 2 秒
     if overlap is None:
         overlap = 2.0
+    q = str(quality or "").strip().lower()
+    if q == "low":
+        model, device, engine, no_gpu = "small", "cpu", "whispercpp", 1
+    elif q == "high":
+        model, device, engine, no_gpu = "large-v3-turbo", "auto", "whispercpp", 0
+    else:
+        q, no_gpu = "custom", (1 if str(device).lower() == "cpu" else 0)
     denied = await _allow_check(rid)
     if denied:
         return json.dumps({"ok": False, "status": "not_allowed", "room_id": rid, "error": denied}, ensure_ascii=False)
@@ -1536,6 +1545,7 @@ async def bili_live_audio_start(
         "--model", str(model or "large-v3-turbo"),
         "--device", str(device or "auto"),
         "--engine", str(engine or "auto"),
+        "--no-gpu", str(no_gpu),
     ]
     with open(d / "audio.out.log", "a", encoding="utf-8") as out:
         proc = subprocess.Popen(  # noqa: S603
