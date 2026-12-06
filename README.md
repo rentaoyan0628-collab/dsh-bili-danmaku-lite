@@ -1,5 +1,10 @@
 # dsh-bili-danmaku-lite
 
+[![npm version](https://img.shields.io/npm/v/dsh-bili-danmaku-lite?color=blue)](https://www.npmjs.com/package/dsh-bili-danmaku-lite)
+[![npm downloads](https://img.shields.io/npm/dm/dsh-bili-danmaku-lite)](https://www.npmjs.com/package/dsh-bili-danmaku-lite)
+[![GitHub stars](https://img.shields.io/github/stars/rentaoyan0628-collab/dsh-bili-danmaku-lite)](https://github.com/rentaoyan0628-collab/dsh-bili-danmaku-lite)
+[![license](https://img.shields.io/github/license/rentaoyan0628-collab/dsh-bili-danmaku-lite)](LICENSE)
+
 > **0.6.0：产品化体验层** —— 开播自动出一张**开场草稿**（要人点发送，绝不自己发）、下播自动写一份**本场战报**、每个直播间有一张**记忆卡**（能看、能删、能关）。不新增采集能力，只是让已有能力被看见、被控制。
 >
 > **视觉改造（vision）**：在这版基础上增加独立直播抽帧、HSV 变化筛选、带时间标注的短缓冲拼图，并把真实图片附件交给自动陪聊模型。完整配置、限制与安装注意事项见 [直播视觉说明](docs/live-visual.md)。
@@ -16,8 +21,8 @@
 
 给 [DeepSeek Harness](https://github.com/deepseek-ai)（DSH）用的 **B站直播间插件**：看弹幕、发弹幕、挂着听、可选自动陪聊。
 
-> **v0.4.2 范围**：弹幕 + 配置 + **可选「听声音」**（把直播里的说话转成文字，给自动陪聊当上下文），外加 v0.4.0 / v0.4.1 两轮安全修复（认证服务不可用时拒绝对敏感接口放行、解释器只认固定 venv 或本机已配的那个、挂机 webhook 只允许用户预先放行的地址）。
-> **不看画面**：不抽帧、不做视觉理解。
+> **v0.6.1 范围**：弹幕 + 发弹幕（人确认）+ 挂着听 + 可选自动陪聊 + 可选语音转写 + 开播草稿 / 下播战报 / 直播间记忆卡；另含可选的直播视觉（抽帧，见[直播视觉说明](docs/live-visual.md)，默认关）。
+>
 > 所有「进入某房间」「发弹幕」的动作都在**人**手里 —— 模型只能申请，放行在设置页里点。
 
 ## 它能做什么
@@ -163,6 +168,12 @@ python python/highlights_index.py --build ./hl/highlights.json
 
 ## 开播与下播（v0.6.0，产品化体验层）
 
+![直播助手：开播后自动出一张开场草稿，发送必须人点](https://raw.githubusercontent.com/rentaoyan0628-collab/dsh-bili-danmaku-lite/main/docs/images/panel-main.png)
+
+![直播间记忆卡：来源标签、摘要、看原句、逐条删除](https://raw.githubusercontent.com/rentaoyan0628-collab/dsh-bili-danmaku-lite/main/docs/images/panel-memory.png)
+
+![删除二次确认](https://raw.githubusercontent.com/rentaoyan0628-collab/dsh-bili-danmaku-lite/main/docs/images/panel-delete.png)
+
 三件事，都只发生在**本机**，都绕不过「人确认」：
 
 ### 1. 开播开场草稿
@@ -198,6 +209,15 @@ $DSH_HOME/bili-live/logs/reports/<房间号>/<YYYY-MM-DD>.md
 - 逐条删除要二次确认；「清空全部」要**输入房间号**才能点。删除是真删 —— 文件里也删掉，不是只隐藏。
 - 总开关关掉后：不再自动写新记忆（战报、对话摘要），旧条目标「已停止记录」，仍可逐条查看和删除；你手动让它记的仍然记得住。
 - 记忆只写本机；不采集弹幕原文去做统计，不上传任何数据。
+
+## 架构与设计文档
+
+- [架构总览（数据流与模块边界）](docs/ARCHITECTURE.md)
+- [PRD v0.3 结项版（需求 → 实现对照）](docs/PRD-v0.3-已实现.md)
+- [2026-12 复盘（做了什么、数据、判断）](docs/RETRO-2026-12.md)
+- [竞品对比](docs/COMPETITORS.md)
+- [验收脚本与证据](docs/ACCEPTANCE-v0.6.md)
+- [隐私说明](docs/PRIVACY.md)
 
 ## 给模型的工具
 

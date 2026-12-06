@@ -60,6 +60,19 @@ window.__ModuleLoader__.load({
       const [repRoom, setRepRoom] = useState('')
       const [reports, setReports] = useState([])
       const [repView, setRepView] = useState(null)
+      // 开关的乐观状态：点下去立刻变，别等 worker / 转写进程拉起来（请求失败会弹回）
+      const [pendingTog, setPendingTog] = useState({})
+      const [togErr, setTogErr] = useState('')
+      const runToggle = async (key, v, fn) => {
+        setPendingTog((p) => ({ ...p, [key]: v }))
+        try {
+          const r = await fn()
+          if (r && r.ok === false) setTogErr(key + '|' + (r.error || r.message || '启动失败'))
+          else setTogErr('')
+        } finally {
+          setPendingTog((p) => { const n = { ...p }; delete n[key]; return n })
+        }
+      }
 
       const load = useCallback(async () => {
         setBusy('load')
@@ -443,6 +456,7 @@ window.__ModuleLoader__.load({
         // ── 挂着听
         h('div', { className: 'bl-card' },
           h('div', { className: 'bl-h' }, '挂着听（' + watching.length + ' 个房间）'),
+          togErr.indexOf('w:') === 0 ? h('div', { className: 'bl-msg bl-msg-bad' }, '没开起来：' + togErr.slice(togErr.indexOf('|') + 1)) : null,
           h('div', { className: 'bl-mut' }, 'worker 在后台收弹幕、写 hint；够得着时 POST 到上面那个白名单里选中的地址（不选就只写 hint，不打扰任何人）。收工点「停」。'),
           h('div', { className: 'bl-list' },
             watching.length === 0
@@ -451,13 +465,14 @@ window.__ModuleLoader__.load({
                 h('span', null,
                   '房间 ' + w.room_id + (w.anchor ? ('　' + w.anchor) : '')
                   + '　' + (w.alive ? 'worker 在跑' : 'worker 已经没了')
-                  + '　弹幕 ' + w.danmaku_count + ' 条　发出 ' + w.sent_count + ' 条　叫醒 ' + w.wake_count + ' 次',
+                  + '　弹幕 ' + w.danmaku_count + ' 条　发出 ' + w.sent_count + ' 条　叫醒 ' + w.wake_count + ' 次'
+                  + (pendingTog['w:' + w.room_id] !== undefined ? '　（启动中…）' : ''),
                 ),
                 h(Toggle, {
-                  on: Boolean(w.alive),
-                  onChange: (v) => v
+                  on: pendingTog['w:' + w.room_id] !== undefined ? pendingTog['w:' + w.room_id] : Boolean(w.alive),
+                  onChange: (v) => runToggle('w:' + w.room_id, v, () => v
                     ? act('watch', { action: 'start', room_id: String(w.room_id), webhook: '' }, '开始挂机')
-                    : act('watch', { action: 'stop', room_id: String(w.room_id) }, '停'),
+                    : act('watch', { action: 'stop', room_id: String(w.room_id) }, '停')),
                 }),
               )),
           ),
@@ -492,6 +507,7 @@ window.__ModuleLoader__.load({
               live.length ? h(Tag, { ok: true }, '在听 ' + live.length + ' 个房间') : h(Tag, { ok: false }, '没在听'),
               h('span', { className: 'bl-mut' }, '只转文字，不发任何弹幕'),
             ),
+            togErr.indexOf('a:') === 0 ? h('div', { className: 'bl-msg bl-msg-bad' }, '没开起来：' + togErr.slice(togErr.indexOf('|') + 1)) : null,
             h('div', { className: 'bl-mut' },
               '后台拉流 → 每 ' + AU.window + ' 秒一段 → 语音识别。先试 GPU（AMD 卡会失败，原始报错会显示出来），不行自动退 CPU。'
               + '文本只留最近 ' + AU.keep + ' 秒，自动陪聊可以引用它。'),
@@ -504,12 +520,13 @@ window.__ModuleLoader__.load({
                     + '　' + (a.alive ? '在跑' : '已停')
                     + '　' + (a.engine || '?') + ' / ' + (a.device || '?')
                     + '　已转 ' + a.segments + ' 段 / ' + a.chars + ' 字'
-                    + (a.last_ok_at ? '　最近 ' + a.last_ok_at : '')),
+                    + (a.last_ok_at ? '　最近 ' + a.last_ok_at : '')
+                    + (pendingTog['a:' + a.room_id] !== undefined ? '　（启动中…）' : '')),
                   h(Toggle, {
-                    on: Boolean(a.alive),
-                    onChange: (v) => v
+                    on: pendingTog['a:' + a.room_id] !== undefined ? pendingTog['a:' + a.room_id] : Boolean(a.alive),
+                    onChange: (v) => runToggle('a:' + a.room_id, v, () => v
                       ? act('audio', { action: 'start', room_id: a.room_id, quality: form.quality, model: form.model || AU.model, device: form.device || AU.device, ...(form.asrPython !== '' ? { asrPython: form.asrPython.trim() } : {}) }, '开听觉')
-                      : act('audio', { action: 'stop', room_id: a.room_id }, '关听觉'),
+                      : act('audio', { action: 'stop', room_id: a.room_id }, '关听觉')),
                   }),
                 )),
             ),
