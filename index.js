@@ -122,9 +122,24 @@ function readJsonl(path, limit = 200) {
 }
 
 function tailFile(path, n = 30) {
+  let fd
   try {
-    return readFileSync(path, 'utf8').split('\n').filter((x) => x.trim()).slice(-n)
-  } catch { return [] }
+    const size = statSync(path).size
+    if (!size) return []
+    fd = openSync(path, 'r')
+    let length = Math.min(size, 16384)
+    for (;;) {
+      const buf = Buffer.allocUnsafe(length)
+      const bytes = readSync(fd, buf, 0, length, size - length)
+      // Discard the leading partial line, which may start mid UTF-8 character.
+      const text = buf.toString('utf8', 0, bytes)
+      const lines = text.split('\n')
+      if (length < size) lines.shift()
+      const clean = lines.filter(x => x.trim())
+      if (clean.length >= n || length === size) return clean.slice(-n)
+      length = Math.min(length * 2, size)
+    }
+  } catch { return [] } finally { if (fd !== undefined) closeSync(fd) }
 }
 
 function pidAlive(pid) {
@@ -319,7 +334,7 @@ const DOCTOR_SNIPPET = 'import sys,json;\n'
   + 'print(json.dumps({"python":sys.version.split()[0],"mods":mods},ensure_ascii=False))'
 
 /** 环境自检：找一个能用、且装了 bilibili_api + mcp 的 python */
-async function doctor() {
+async function probePython() {
   const tried = []
   for (const exe of pythonCandidates()) {
     const r = await runPython(exe, ['-c', DOCTOR_SNIPPET], 20000)
@@ -338,6 +353,23 @@ async function doctor() {
     if (item.ok) return { ok: true, python: exe, version: item.version, tried }
   }
   return { ok: false, python: null, tried }
+}
+
+// Only the environment probe is shared. Credentials, room access and live state
+// always come from the current request. A manual recheck bypasses the TTL.
+let lastProbe
+function doctor(force = false) {
+  const key = JSON.stringify(pythonCandidates())
+  if (lastProbe?.key === key && (lastProbe.running || (!force && Date.now() < lastProbe.until))) {
+    return lastProbe.task
+  }
+  const slot = { key, running: true, until: 0 }
+  slot.task = probePython().then(value => {
+    slot.until = Date.now() + (value.ok ? 60000 : 3000)
+    return value
+  }).finally(() => { slot.running = false })
+  lastProbe = slot
+  return slot.task
 }
 
 /* ────────────────────────── MCP ────────────────────────── */
@@ -439,20 +471,36 @@ function watchDirs() {
   } catch { return [] }
 }
 
-function watchSnapshot(room, dir) {
+const countCache = new Map()
+function countLog(path) {
+  try {
+    const info = statSync(path)
+    const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join('/')
+    const old = countCache.get(path)
+    if (old?.stamp === stamp) return old.count
+    const count = readFileSync(path, 'utf8').split('\n').filter(line => line.trim()).length
+    if (countCache.size >= 256) countCache.clear()
+    countCache.set(path, { stamp, count })
+    return count
+  } catch { countCache.delete(path); return 0 }
+}
+
+function watchSnapshot(room, dir, brief = false) {
   const meta = readJson(join(dir, 'watch.json'), {})
-  const hint = readJson(join(dir, 'hint.json'), {})
   const pid = Number(meta.pid) || 0
-  const count = (f) => {
-    try { return readFileSync(join(dir, f), 'utf8').split('\n').filter((x) => x.trim()).length } catch { return 0 }
-  }
-  return {
+  const status = {
     room_id: meta.room || Number(room) || room,
     anchor: meta.anchor || null,
     pid,
     alive: pidAlive(pid),
     started_at: meta.started_at || null,
     webhook: meta.webhook || null,
+  }
+  if (brief) return status
+  const hint = readJson(join(dir, 'hint.json'), {})
+  const count = f => countLog(join(dir, f))
+  return {
+    ...status,
     danmaku_count: count('danmaku.jsonl'),
     sent_count: count('sent.jsonl'),
     wake_count: count('wake.jsonl'),
@@ -461,8 +509,8 @@ function watchSnapshot(room, dir) {
   }
 }
 
-function watchingList() {
-  return watchDirs().map(({ room, dir }) => watchSnapshot(room, dir))
+function watchingList(brief = false) {
+  return watchDirs().map(({ room, dir }) => watchSnapshot(room, dir, brief))
 }
 
 /* ────────────────────────── 统计 ────────────────────────── */
@@ -736,7 +784,7 @@ async function syncVisual(llm) {
       if (!deps.pil) visualReason = '缺 Pillow（' + (deps.pilError || '当前解释器导入 PIL 失败') + '），画面不会采集'
     }
     if (disposed) return
-    visualManager.reconcile(watchingList().filter(w => w.alive), cfg.visual,
+    visualManager.reconcile(watchingList(true).filter(w => w.alive), cfg.visual,
       exe, visualAllowed, visualReason)
   } finally { visualSyncBusy = false }
 }
@@ -744,7 +792,7 @@ async function syncVisual(llm) {
 function dispatchAllowed(room, watchPid, A) {
   return !disposed && cfg.autoChat.enabled && cfg.sendEnabled && visualAllowed(room)
     && JSON.stringify(cfg.autoChat) === JSON.stringify(A)
-    && watchingList().some(w => w.alive && String(w.room_id) === room && w.pid === watchPid)
+    && watchingList(true).some(w => w.alive && String(w.room_id) === room && w.pid === watchPid)
 }
 
 function frameFresh(frame) {
@@ -874,7 +922,7 @@ async function autoTickBody(llm) {
   const A = { ...cfg.autoChat }
   const selectionKey = JSON.stringify(A)
   if (!A.enabled || !cfg.sendEnabled) return
-  const alive = watchingList().filter((w) => w.alive)
+  const alive = watchingList(true).filter((w) => w.alive)
   if (!alive.length) return
   for (const w of alive) {
     const room = String(w.room_id)
@@ -915,7 +963,7 @@ async function autoTickBody(llm) {
     if (!r.ok) { autoState.lastError = r.error || '模型未完成'; log('自动陪聊跳过：' + autoState.lastError); continue }
     if (r.usedVisual) st.lastVisualKey = frame.key // SKIP 也消费，避免静态图反复询问
     // Waiting on a model must never bypass a stop/revoke/model-switch made meanwhile.
-    const stillWatching = watchingList().some(item => item.alive && String(item.room_id) === room && item.pid === w.pid)
+    const stillWatching = watchingList(true).some(item => item.alive && String(item.room_id) === room && item.pid === w.pid)
     if (disposed || !cfg.autoChat.enabled || !cfg.sendEnabled || !stillWatching || !visualAllowed(room)
       || JSON.stringify(cfg.autoChat) !== selectionKey) continue
     if (r.usedVisual && !frameFresh(frame)) continue
@@ -1327,8 +1375,8 @@ function markRequestDone(roomId) {
 
 /* ── 来源校验（0.3.0）────────────────────────────────────────────
  * 这些接口能改配置、能动放行名单、能发弹幕，所以不能"谁能连上 127.0.0.1 就算谁"：
- *   ① 先过 DSH 的信任栅栏 connection.requestRejection —— 那是宿主级鉴权（认 cookie/token），
- *      即使有人用隧道/反代把 Host 改写成回环也挡得住；
+ *   ① DSH 0.3 的 WebServer 在分发前完成认证，第三个参数是宿主准入的 Peer。
+ *      旧版宿主不传 Peer，继续调用 connection.requestRejection。
  *   ② 再过一层"本机同源"兜底：Host 必须是回环，Origin/Referer 必须同端口
  *      （挡浏览器里另一个本地页面借用户身份驱动这些写接口）；认证服务不可用时直接拒绝，
  *      不允许降级成本机同源放行。
@@ -1394,8 +1442,15 @@ function makeRouteGuard(ctx) {
   }
 
   /** true = 放行；false = 已经回过响应了，别再写 */
-  return async function guard(req, res) {
-    if (await fenceReject(req, res)) return false
+  return async function guard(req, res, peer) {
+    // 只信任宿主回调参数，不能从请求头、URL 或正文补出 Peer。
+    if (peer === undefined) {
+      if (await fenceReject(req, res)) return false
+    } else if (typeof peer?.id !== 'string' || !peer.id ||
+               peer.principal?.kind !== 'owner' || peer.signal?.aborted !== false) {
+      sendJson(res, 403, { ok: false, error: '当前宿主会话无效或无权访问直播设置。' })
+      return false
+    }
     if (!sameOriginOk(req)) {
       try { sendJson(res, 403, { ok: false, error: '只接受本机同源请求：Host 必须是回环地址，Origin/Referer 必须是同一个端口' }) } catch { /* 已经关了 */ }
       return false
@@ -1411,7 +1466,8 @@ function registerRoutes(ctx) {
       ctx.effect(() => ctx.webServer.register({
         kind: 'exact',
         path,
-        handler: async (req, res) => {
+        auth: 'required',
+        handler: async (req, res, peer) => {
           // 先把 body 监听挂上，再去做鉴权：guard 里有 await，事件循环会转一圈，
           // 小请求体可能在这期间就 end 了，之后再挂监听永远等不到 ⇒ 请求挂死不回。
           const t0 = Date.now()
@@ -1423,10 +1479,10 @@ function registerRoutes(ctx) {
             if (res.headersSent) return
             try { sendJson(res, 504, { ok: false, error: '后端 30 秒没回应（多半是 Python 卡住），看 logs/plugin.log' }) } catch { /* 已经关了 */ }
             log('HTTP ' + req.method + ' ' + path + ' 超时 30s 未回应')
-          }, 30000)
+          }, path === '/dsh-bili-live/asr' ? 210000 : path === '/dsh-bili-live/audio' ? 75000 : 30000)
           if (typeof wd.unref === 'function') wd.unref()
           try {
-            if (!await guard(req, res)) return
+            if (!await guard(req, res, peer)) return
             await handler(req, res, bodyP)
           } catch (e) {
             // 每个 handler 内部都自己 catch 了；这里是最后一道，且绝不写第二次响应
@@ -1441,23 +1497,25 @@ function registerRoutes(ctx) {
   route('/dsh-bili-live/state', async (req, res, bodyP) => {
     try {
       const allow = loadAllow()
-      const d = await doctor()
+      const quick = new URL(req.url || '/', 'http://localhost').searchParams.get('quick') === '1'
+      const d = quick ? null : await doctor()
+      const watching = watchingList()
       return sendJson(res, 200, {
         ok: true,
         home: HOME,
-        python: { ok: d.ok, path: d.python, version: d.version, tried: d.tried },
+        python: d ? { ok: d.ok, path: d.python, version: d.version, tried: d.tried } : null,
         config: cfg,
         has_credential: existsSync(CRED_FILE),
         allow: { enforce: allow.enforce, rooms: allow.rooms },
         requests: loadRequests(30).filter((r) => r.status !== 'done'),
-        watching: watchingList(),
+        watching,
         send: sendStats(),
         auto: { ...cfg.autoChat, lastError: autoState.lastError, busy: autoState.busy },
         audio: audioList(),
         audioCfg: cfg.audio,
         visual: { config: cfg.visual, reason: visualReason,
           deps: visualDepsCache?.result || null,
-          rooms: watchingList().map(w => {
+          rooms: watching.map(w => {
             const snapshot = visualManager.snapshot(w.room_id, cfg.visual)
             return { room_id: w.room_id, available: snapshot.ok,
               reason: snapshot.reason || '', capturedAt: snapshot.meta?.capturedAt,
@@ -1559,7 +1617,7 @@ function registerRoutes(ctx) {
           if (list.length > MAX_ALLOW_ENTRIES) return sendJson(res, 400, { ok: false, error: '白名单最多 ' + MAX_ALLOW_ENTRIES + ' 条', config: cfg })
         }
         persistCfg(patch)
-        log('设置已改：' + JSON.stringify(patch).slice(0, 200))
+        log('设置已改：' + Object.keys(patch || {}).join('、').slice(0, 200))
         // 改了 python 路径就把旧的 MCP 关掉，下一条消息会按新解释器重建
         if (patch && Object.prototype.hasOwnProperty.call(patch, 'pythonPath')) {
           try { if (mcp) mcp.stop() } catch { /* 已经没了 */ }
@@ -1592,7 +1650,7 @@ function registerRoutes(ctx) {
   })
 
   route('/dsh-bili-live/doctor', async (req, res) => {
-    const d = await doctor()
+    const d = await doctor(req.method === 'POST')
     return sendJson(res, 200, {
       ok: d.ok,
       python: d.python,

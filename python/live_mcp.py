@@ -110,7 +110,8 @@ def _clean_em(s) -> str:
 
 
 async def _uid_of_name(name: str) -> int:
-    """昵称 → UID。完全同名优先，其次唯一子串命中；有歧义就报错列候选。"""
+    """昵称 → UID。同名候选里**必须有直播间**的优先（防同名空号抢注占位），
+    其次完全同名 > 唯一子串命中；有歧义就报错列候选。"""
     want = (name or "").strip()
     if not want:
         raise RuntimeError("昵称不能为空")
@@ -118,12 +119,17 @@ async def _uid_of_name(name: str) -> int:
     users = r.get("result") or []
     if not users:
         raise RuntimeError(f"B站上没搜到叫「{want}」的 UP 主")
+    # 搜索结果自带 room_id：0 = 没开直播间（常见于抢注昵称的空号）。
+    # 一个昵称可能同时匹配到抢注空号和真正的 UP 主；解析目标是「直播间」，
+    # 所以直播间号非 0 的候选优先——把空号从候选池里剔掉，让真身份浮出来。
+    with_room = [u for u in users if int(u.get("room_id") or 0) > 0]
+    pool = with_room or users
     norm = lambda s: str(s or "").lower().replace(" ", "")  # noqa: E731
     nw = norm(want)
-    exact = [u for u in users if norm(_clean_em(u.get("uname"))) == nw]
+    exact = [u for u in pool if norm(_clean_em(u.get("uname"))) == nw]
     if len(exact) == 1:
         return int(exact[0]["mid"])
-    fuzzy = [u for u in users if nw in norm(_clean_em(u.get("uname"))) or norm(_clean_em(u.get("uname"))) in nw]
+    fuzzy = [u for u in pool if nw in norm(_clean_em(u.get("uname"))) or norm(_clean_em(u.get("uname"))) in nw]
     if len(exact) == 0 and len(fuzzy) == 1:
         return int(fuzzy[0]["mid"])
     cand = (exact or fuzzy)[:8]

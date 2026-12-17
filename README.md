@@ -279,7 +279,7 @@ $DSH_HOME/bili-live/logs/reports/<房间号>/<YYYY-MM-DD>.md
 
 插件在宿主里注册了 `/dsh-bili-live/*` 一组本地 HTTP 接口，给设置页用。这些接口能改配置、能动放行名单、能发弹幕，所以不是"能连上本机端口就算数"：
 
-1. **先过 DSH 的信任栅栏** `connection.requestRejection` —— 宿主级鉴权（认 cookie/token），隧道或反代把 Host 改写成回环也挡得住；
+1. **由 DSH 认证请求**。DSH 0.3 的路由显式要求 `auth: 'required'`，插件检查宿主传入的 Peer 是否为有效的 owner 会话。旧版宿主未传入 Peer 时仍使用 `connection.requestRejection`。
 2. **再过本机同源** —— Host 必须是回环地址，Origin/Referer 必须同端口（挡掉浏览器里另一个本地页面借你的登录态驱动这些写接口）；
 3. **认证不可用时拒绝访问**：拿不到宿主认证服务时，所有插件 HTTP 接口返回 503，不再降级为“本机同源即放行”；认证调用抛错或返回拒绝结果时拒绝访问。只有认证明确通过后才检查本机同源。
 
